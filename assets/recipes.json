@@ -30,6 +30,49 @@
       }
     }
   ],
+  "rebuildPhases": [
+    {
+      "phase": 1,
+      "name": "Rebuilding: South",
+      "perMinute": {
+        "item_copper_xiranite_ming": 30
+      },
+      "progress": 20000,
+      "repeatable": false
+    },
+    {
+      "phase": 2,
+      "name": "Rebuilding: North",
+      "perMinute": {
+        "item_copper_xiranite_ming": 30,
+        "item_copper_xiranite_hui": 30
+      },
+      "progress": 28000,
+      "repeatable": false
+    },
+    {
+      "phase": 3,
+      "name": "Array Ignition",
+      "perMinute": {
+        "item_copper_xiranite_ming": 30,
+        "item_copper_xiranite_hui": 30,
+        "item_copper_bright_cube": 30
+      },
+      "progress": 40000,
+      "repeatable": false
+    },
+    {
+      "phase": 4,
+      "name": "Routine Maintenance",
+      "perMinute": {
+        "item_copper_xiranite_ming": 30,
+        "item_copper_xiranite_hui": 30,
+        "item_copper_bright_cube": 60
+      },
+      "progress": 144000,
+      "repeatable": true
+    }
+  ],
   "facilities": [
     {
       "id": "component_mc_1",

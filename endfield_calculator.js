@@ -498,6 +498,22 @@ function encodeStateToUrl() {
   } catch (e) {}
 }
 
+// The `t=` parameter (production targets) of a shared link or of the default
+// config. Shared by decodeStateFromUrl and the Production panel's Default button.
+function _decodeProductionParam(t, pv) {
+  const decoded = String(t || '').split(',').filter(Boolean).map(seg => {
+    const locked = seg.endsWith('!');
+    if (locked) seg = seg.slice(0, -1);
+    const f = seg.split(':');                          // [id_or_idx, rate, recipe_id?]
+    const id = f[0].includes('_') ? f[0] : (itemsDB[parseInt(f[0], 36)]?.id ?? f[0]);
+    // Empty means "no pin" — recipeFor() falls back to the first producer.
+    // Never materialise the default here, or it re-becomes a phantom pin
+    // the next time the recipe data changes which producer comes first.
+    return { id, recipeId: f[2] || '', rate: parseFloat(f[1]) || 0, locked, optimized: false };
+  }).filter(p => itemById[p.id]);
+  return migrateRecipePins(decoded, pv);
+}
+
 function decodeStateFromUrl(hash = location.hash) {
   try {
     if (!hash || hash.length <= 1) return false;
@@ -523,19 +539,7 @@ function decodeStateFromUrl(hash = location.hash) {
     setDisabledRecipes(
       _drBitmapDecode(map.dr || '').map(i => recipesDB[i]?.id).filter(Boolean));
 
-    if (map.t) {
-      const decodedProduction = map.t.split(',').filter(Boolean).map(seg => {
-        const locked = seg.endsWith('!');
-        if (locked) seg = seg.slice(0, -1);
-        const f = seg.split(':');                          // [id_or_idx, rate, recipe_id?]
-        const id = resolveItemId(f[0]), rate = parseFloat(f[1]) || 0;
-        // Empty means "no pin" — recipeFor() falls back to the first producer.
-        // Never materialise the default here, or it re-becomes a phantom pin
-        // the next time the recipe data changes which producer comes first.
-        return { id, recipeId: f[2] || '', rate, locked, optimized: false };
-      }).filter(p => itemById[p.id]);
-      production = migrateRecipePins(decodedProduction, map.pv);
-    }
+    if (map.t) production = _decodeProductionParam(map.t, map.pv);
 
     if (map.rl) {
       const decodedRawLimits = map.rl.split(',').filter(Boolean).map(seg => {
@@ -1244,6 +1248,59 @@ function pickProdMat(id) {
   closeProdSearch();
   addProductionItem(id);
 }
+/* ── Exclusion Zone Rebuilding phases ─────────────────────────────────────────
+   One button per phase (rebuildPhases in recipes.json). A phase draws a fixed
+   amount per minute and anything beyond it only fills the time-gated depot, so
+   its products are loaded pinned at exactly that rate. Default restores the
+   targets of the default configuration (initialization.json). Both replace the
+   whole production list; limits, batteries and prices are left alone. */
+function renderPhaseButtons() {
+  const wrap = document.getElementById('phase-btns');
+  if (!wrap || wrap.childElementCount) return;      // data is static; build once
+  const phases = window.RECIPES_DB?.rebuildPhases || [];
+  const row = document.getElementById('phase-row');
+  if (row) row.style.display = phases.length ? '' : 'none';
+  wrap.innerHTML = phases.map((ph, i) => {
+    const goods = Object.entries(ph.perMinute)
+      .map(([id, rate]) => `${itemById[id]?.name || id} ${_fmtN(rate)}/min`).join(', ');
+    const tip = `Phase ${ph.phase} · ${ph.name}${ph.repeatable ? ' (repeatable)' : ''}: ${goods}`;
+    return `<button type="button" class="phase-btn" title="${_esc(tip)}"
+      onclick="loadRebuildPhase(${i})">${ph.phase}</button>`;
+  }).join('');
+}
+
+function _replaceProduction(entries) {
+  production = entries;
+  invalidateMaxCache();
+  invalidateChainCache();
+  _lastGraph = null; _lastFacilityCounts = null; _lastPlacementCounts = null;
+  recomputeAllMax();
+  saveStateNow();
+  renderAll();
+  if (autoSolveOn()) runSolver(); else runSolver(false, true);
+}
+
+function loadRebuildPhase(i) {
+  const ph = window.RECIPES_DB?.rebuildPhases?.[i];
+  if (!ph) return;
+  _replaceProduction(Object.entries(ph.perMinute)
+    .filter(([id]) => itemById[id])
+    .map(([id, rate]) => ({ id, recipeId: '', rate, locked: true, optimized: false })));
+}
+
+async function loadDefaultProduction() {
+  try {
+    const r = await fetch('initialization.json');
+    const config = r.ok ? (await r.json())?.config : null;
+    const t = config && new URLSearchParams(String(config).replace(/^#/, '')).get('t');
+    if (t == null) return;
+    const pv = new URLSearchParams(String(config).replace(/^#/, '')).get('pv');
+    _replaceProduction(_decodeProductionParam(t, pv));
+  } catch (e) {
+    logS('Could not load the default configuration', 'err');
+  }
+}
+
 function addProductionItem(id) {
   if (production.find(p => p.id === id)) return;
   const recipes = recipesByOutput[id] || [];
@@ -1332,6 +1389,7 @@ function scheduleSettle() {
 }
 
 function renderProducts() {
+  renderPhaseButtons();
   if (_prodSortable) { _prodSortable.destroy(); _prodSortable = null; }
   const el = document.getElementById('prod-list');
   el.innerHTML = '';
