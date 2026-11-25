@@ -426,6 +426,28 @@ header.top-nav {
 }
 .pill.purple { color: var(--text2); }
 
+/* Region raw-limit presets in the Raw Resource Limits header. Each button takes
+   its region's colour from the game data (DomainDataTable.domainColor) via
+   --region; both region colours are light, so the label stays dark. */
+.raw-profile-btns { display: inline-flex; gap: 0.25rem; }
+.raw-profile-btn {
+  padding: 0.125rem 0.5rem;
+  border: 1px solid var(--region);
+  border-radius: 0.625rem;
+  background: var(--region);
+  color: #111111;
+  font: inherit;
+  font-size: 0.625rem;
+  font-weight: 700;
+  line-height: 1.2;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: filter 0.12s;
+}
+.raw-profile-btn:hover { filter: brightness(1.12); }
+.raw-profile-btn:active { filter: brightness(0.92); }
+.raw-profile-btn:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+
 .empty-state {
   text-align: center;
   padding: 1.5rem 1.25rem;

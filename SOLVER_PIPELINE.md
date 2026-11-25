@@ -264,6 +264,40 @@ variables still own the machine/power objective coefficients, the facility-cap
 coefficients and the vaporizer coverage row — those follow whole buildings and
 must not go fractional. Only the catalyst moved to `x_ri`.
 
+### Random outputs (post-1.5 recipes)
+
+The LP is a steady-state rate model, so every random outcome enters it at its
+**expected value**. Nothing in the solver changed for this; `extract_recipes.py`
+writes the averages into the assets:
+
+- **Random byproduct.** `FactoryMachineCraftTable.byproduct = {id, count,
+  prob}` (prob in percent) becomes an ordinary output of `count × prob / 100`,
+  tagged `chance` so the recipe card can say it is an average. Today that is
+  only the Clean Lucidolite Gas reactor: 2 Turbid Lucidolite Gas at 50 %, i.e.
+  1 per cycle. Turbid gas is also a forced disposal (Waste Treatment Unit).
+- **Array infusion.** The dump lists each `formation_<array>_<item>_<tier>` as
+  a deterministic 1 → 1 row on the Forge of Equilibrium. In game, a Forge of
+  Luminance (`magic_spawner_1`) burns Xiragen to project an array over a belt;
+  each item crossing it gets one roll at the tier's `transChance`
+  (`FactoryFormationTransTable`), and a failed item passes through unchanged.
+  Stacking N forges makes tier N; an E-Array is an L-Array stacked with a
+  T-Array, so tier N costs 2N forges. Those rows are rebuilt as recipes on the
+  Forge of Luminance where **one facility unit is one forge**:
+
+  ```text
+  per forge, per minute:
+    in   belt_rate × chance / forges_per_array   of the source item
+    in   consumeRate (6) Xiragen                 (FactoryFormationStakeTable)
+    out  belt_rate × chance / forges_per_array   of the infused item
+  belt_rate = 60000 / FactoryGridBeltTable.msPerRound = 30 items/min
+  ```
+
+  Failures are assumed recycled (looped back or used elsewhere), so the recipe
+  nets `p → p` rather than `1 → p`. Assumptions not in the data: one array
+  covers one belt line, and Xiragen is charged on fractional load like the
+  transmuter catalyst, although a real forge needs its full minimum flow. The
+  Bipolar Forge (`magic_spawner_2`, two arrays per forge) is not modelled.
+
 ### Time-share facilities (the repurposed `integerOnly` flag)
 
 The per-facility `integerOnly` flag (UI `⇄` toggle, URL `:i`) selects how a

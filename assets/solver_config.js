@@ -29,6 +29,17 @@ window.SOLVER_CONFIG = {
   // (e.g. Wood, which has no facility that produces it).
   blacklist: [
     'item_plant_tundra_wood',
+
+    // Event-exclusive items whose event has ended. The game's own list is
+    // TableCfg/LimitedFormulaItemIdReverseTable.json (item -> activity); the
+    // dates are TimeRangeTable.json["time_<activity>"].
+    //
+    // Removing items from ITEMS_DB shifts every later base36 item index used
+    // by shared links, so retire a chain only while nothing published sits
+    // after it. Regenerate initialization.json and bump APP_VERSION in
+    // endfield_calculator.js at the same time.
+
+    // activity_limited_formula_1 — Xiranite Gourd, 2026-04-28 to 2026-05-19.
     'item_activity_xiranite_bottle',
     'item_activity_xiranite_cmpt',
     'item_activity_xiranite_enr_bottle',
@@ -36,24 +47,23 @@ window.SOLVER_CONFIG = {
     'item_activity_xiranite_enr_hulu',
     'item_activity_xiranite_enr_tool',
     'item_activity_xiranite_hulu',
+    // Also in this event, but deliberately NOT blacklisted: it sits mid-catalogue,
+    // so removing it would shift 89 published item indices. It is already inert:
+    // every recipe that touched it uses a blacklisted item above, so it can't be
+    // targeted, priced or produced.
+    // 'item_fbottle_xiranenr_grass_2',
 
-    // Chubby Lung event chain (game 1.5) — LIVE, deliberately left enabled.
-    // Uncomment the block below once the event ends to retire it the same way
-    // the Gourd chain above was retired.
-    //
-    // Uncommenting removes items from ITEMS_DB, which shifts every base36 item
-    // index used by shared links. Regenerate initialization.json and bump
-    // APP_VERSION in endfield_calculator.js at the same time.
-    // 'item_activity_copper_poly',
-    // 'item_activity_copper_poly_cmpt',
-    // 'item_activity_copper_poly_gas',
-    // 'item_activity_copper_poly_tool',
-    // 'item_activity_copper_xiranite_tool',
-    // 'item_activity_xiranite_box',
-    // 'item_activity_xiranite_enr_box',
-    // 'item_activity_xiranite_enr_lung',
-    // 'item_activity_xiranite_enr_nugget',
-    // 'item_activity_xiranite_lung',
-    // 'item_activity_xiranite_nugget',
+    // activity_limited_formula_2 — Chubby Lung, 2026-09-16 to 2026-10-07.
+    'item_activity_copper_poly',
+    'item_activity_copper_poly_cmpt',
+    'item_activity_copper_poly_gas',
+    'item_activity_copper_poly_tool',
+    'item_activity_copper_xiranite_tool',
+    'item_activity_xiranite_box',
+    'item_activity_xiranite_enr_box',
+    'item_activity_xiranite_enr_lung',
+    'item_activity_xiranite_enr_nugget',
+    'item_activity_xiranite_lung',
+    'item_activity_xiranite_nugget',
   ]
 };

@@ -602,15 +602,24 @@ function decodeStateFromUrl(hash = location.hash) {
 
 const VISITED_KEY = 'epc_visited';
 const VERSION_KEY  = 'epc_version';
-const APP_VERSION  = '1.5';
+// The app version is the game version the data was scraped from
+// (recipes.json "gameVersion", written by extract_recipes.py from the dump's
+// time_version_* windows). The fallback covers assets generated before that
+// field existed.
+const APP_VERSION  = window.RECIPES_DB?.gameVersion || '1.7';
+{ const el = document.getElementById('app-version'); if (el) el.textContent = `v${APP_VERSION}`; }
 
 /* The version-gated default config lives in initialization.json as a single
    readable hash string ("config"), the same format as a shared link (parsed by
    decodeStateFromUrl). To change the default: build a config in the app, copy
    its URL, and paste the hash into initialization.json — no code change needed.
-   Base36 item/facility indices are version-specific, so regenerate the hash if
-   item/facility ordering changes, and bump APP_VERSION to re-apply it to every
-   user whose stored version differs (replacing their saved build). */
+
+   Because APP_VERSION follows the game version, regenerating the assets from a
+   newer game's dump re-applies this default to every returning user (replacing
+   their saved build) with no code change. Update initialization.json in the
+   same change so they land on a config made for that version. Its base36
+   item/facility indices stay valid across regenerations (the extractor only
+   appends), unless the blacklist removes something ahead of them. */
 
 function _applyStateSnapshot(s) {
   if (Array.isArray(s.production))
@@ -847,7 +856,32 @@ function toggleSidePane() {
 /* ═══════════════════════════════════════════════
    RAW RESOURCE LIMITS PANEL
 ═══════════════════════════════════════════════ */
+// One header button per region (from rawLimitProfiles in recipes.json): the
+// summed output of every mineral bed in that region at full purity.
+function renderRawProfileButtons() {
+  const wrap = document.getElementById('raw-profile-btns');
+  if (!wrap || wrap.childElementCount) return;   // data is static; build once
+  const profiles = window.RECIPES_DB?.rawLimitProfiles || [];
+  wrap.innerHTML = profiles.map((p, i) => {
+    const tip = `Raw resource limits for ${p.name}` + (p.gameVersion ? `, game version ${p.gameVersion}` : '');
+    return `<button type="button" class="raw-profile-btn" style="--region:${_esc(p.color || 'var(--accent)')}"
+      title="${_esc(tip)}" onclick="applyRawLimitProfile(${i})">${_esc(p.name)}</button>`;
+  }).join('');
+}
+
+function applyRawLimitProfile(i) {
+  const profile = window.RECIPES_DB?.rawLimitProfiles?.[i];
+  if (!profile) return;
+  rawLimits = Object.entries(profile.limits)
+    .filter(([matId]) => itemById[matId])   // skip anything the blacklist removed
+    .map(([matId, cap]) => ({ matId, cap }));
+  invalidateChainCache();
+  renderResources(); saveStateNow(); recomputeMaxForRaw(); renderProducts();
+  if (autoSolveOn()) runSolver(); else runSolver(false, true);
+}
+
 function renderResources() {
+  renderRawProfileButtons();
   const el = document.getElementById('res-list');
   el.innerHTML = '';
   if (!rawLimits.length) {
@@ -1615,7 +1649,10 @@ function _recipeSlotsHTML(list) {
   const slots = (list || []).map(io => {
     const it = itemById[io.itemId];
     const icon = itemIconHTML(it, 'rcp-slot-img');
-    return `<span class="rcp-slot ${rarityClass(it)}" title="${_esc(it?.name || io.itemId)}">`
+    // A random byproduct carries its expected amount; say so on hover.
+    const title = (it?.name || io.itemId)
+      + (io.chance > 0 ? ` (${Math.round(io.chance * 100)}% chance, average shown)` : '');
+    return `<span class="rcp-slot ${rarityClass(it)}" title="${_esc(title)}">`
       + `${icon}<span class="rcp-slot-n">${_fmtN(io.amount)}</span></span>`;
   });
   while (slots.length < RECIPE_SLOT_MIN) slots.push('<span class="rcp-slot rcp-slot-empty"></span>');

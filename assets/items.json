@@ -1974,5 +1974,522 @@
     "tier": 3,
     "isLiquid": false,
     "asTarget": true
+  },
+  {
+    "id": "item_Ingredient_flour_1",
+    "name": "Flour",
+    "itemType": "Material",
+    "iconFile": "item_Ingredient_flour_1.webp",
+    "tier": 2,
+    "isLiquid": false,
+    "asTarget": true
+  },
+  {
+    "id": "item_Ingredient_oil_1",
+    "name": "Seed Oil",
+    "itemType": "Material",
+    "iconFile": "item_Ingredient_oil_1.webp",
+    "tier": 3,
+    "isLiquid": false,
+    "asTarget": true
+  },
+  {
+    "id": "item_Ingredient_paprika_1",
+    "name": "Ground Pepper",
+    "itemType": "Material",
+    "iconFile": "item_Ingredient_paprika_1.webp",
+    "tier": 2,
+    "isLiquid": false,
+    "asTarget": true
+  },
+  {
+    "id": "item_Ingredient_starch_1",
+    "name": "Starch",
+    "itemType": "Material",
+    "iconFile": "item_Ingredient_starch_1.webp",
+    "tier": 2,
+    "isLiquid": false,
+    "asTarget": true
+  },
+  {
+    "id": "item_Ingredient_sugar_1",
+    "name": "Sugar",
+    "itemType": "Material",
+    "iconFile": "item_Ingredient_sugar_1.webp",
+    "tier": 3,
+    "isLiquid": false,
+    "asTarget": true
+  },
+  {
+    "id": "item_byproduct_bean_1",
+    "name": "Ballpea Pod",
+    "itemType": "Material",
+    "iconFile": "item_byproduct_bean_1.webp",
+    "tier": 2,
+    "isLiquid": false,
+    "asTarget": true
+  },
+  {
+    "id": "item_byproduct_bean_moss_1",
+    "name": "Ballpea Pod Powder",
+    "itemType": "Material",
+    "iconFile": "item_byproduct_bean_moss_1.webp",
+    "tier": 3,
+    "isLiquid": false,
+    "asTarget": true
+  },
+  {
+    "id": "item_byproduct_potato_1",
+    "name": "Pingtuber Leaf",
+    "itemType": "Material",
+    "iconFile": "item_byproduct_potato_1.webp",
+    "tier": 1,
+    "isLiquid": false,
+    "asTarget": true
+  },
+  {
+    "id": "item_byproduct_potato_moss_1",
+    "name": "Pingtuber Leaf Powder",
+    "itemType": "Material",
+    "iconFile": "item_byproduct_potato_moss_1.webp",
+    "tier": 2,
+    "isLiquid": false,
+    "asTarget": true
+  },
+  {
+    "id": "item_copper_bright",
+    "name": "Lucidolite",
+    "itemType": "Material",
+    "iconFile": "item_copper_bright.webp",
+    "tier": 4,
+    "isLiquid": false,
+    "asTarget": true
+  },
+  {
+    "id": "item_copper_bright_cmpt",
+    "name": "Lucidolite Part",
+    "itemType": "Material",
+    "iconFile": "item_copper_bright_cmpt.webp",
+    "tier": 4,
+    "isLiquid": false,
+    "asTarget": true
+  },
+  {
+    "id": "item_copper_bright_cube",
+    "name": "Lucidolite Energy Brick",
+    "itemType": "Material",
+    "iconFile": "item_copper_bright_cube.webp",
+    "tier": 4,
+    "isLiquid": false,
+    "asTarget": true
+  },
+  {
+    "id": "item_copper_enr_heng",
+    "name": "Equprium",
+    "itemType": "Material",
+    "iconFile": "item_copper_enr_heng.webp",
+    "tier": 3,
+    "isLiquid": false,
+    "asTarget": true
+  },
+  {
+    "id": "item_copper_hui",
+    "name": "T-Cuprium",
+    "itemType": "Material",
+    "iconFile": "item_copper_hui.webp",
+    "tier": 3,
+    "isLiquid": false,
+    "asTarget": true
+  },
+  {
+    "id": "item_copper_hui_cmpt",
+    "name": "T-Cuprium Part",
+    "itemType": "Material",
+    "iconFile": "item_copper_hui_cmpt.webp",
+    "tier": 4,
+    "isLiquid": false,
+    "asTarget": true
+  },
+  {
+    "id": "item_copper_ming",
+    "name": "L-Cuprium",
+    "itemType": "Material",
+    "iconFile": "item_copper_ming.webp",
+    "tier": 3,
+    "isLiquid": false,
+    "asTarget": true
+  },
+  {
+    "id": "item_copper_ming_cmpt",
+    "name": "L-Cuprium Part",
+    "itemType": "Material",
+    "iconFile": "item_copper_ming_cmpt.webp",
+    "tier": 4,
+    "isLiquid": false,
+    "asTarget": true
+  },
+  {
+    "id": "item_copper_xiranite_hui",
+    "name": "CuPKG Heavy IC",
+    "itemType": "Material",
+    "iconFile": "item_copper_xiranite_hui.webp",
+    "tier": 4,
+    "isLiquid": false,
+    "asTarget": true
+  },
+  {
+    "id": "item_copper_xiranite_ming",
+    "name": "CuPKG Luminarite Component",
+    "itemType": "Material",
+    "iconFile": "item_copper_xiranite_ming.webp",
+    "tier": 4,
+    "isLiquid": false,
+    "asTarget": true
+  },
+  {
+    "id": "item_corp_bean_1",
+    "name": "Ballpea",
+    "itemType": "Material",
+    "iconFile": "item_corp_bean_1.webp",
+    "tier": 3,
+    "isLiquid": false,
+    "asTarget": true
+  },
+  {
+    "id": "item_corp_bean_seed_1",
+    "name": "Ballpea Seeds",
+    "itemType": "Material",
+    "iconFile": "item_corp_bean_seed_1.webp",
+    "tier": 2,
+    "isLiquid": false,
+    "asTarget": true
+  },
+  {
+    "id": "item_corp_cabbage_1",
+    "name": "Cabbage",
+    "itemType": "Material",
+    "iconFile": "item_corp_cabbage_1.webp",
+    "tier": 3,
+    "isLiquid": false,
+    "asTarget": true
+  },
+  {
+    "id": "item_corp_cabbage_seed_1",
+    "name": "Cabbage Seeds",
+    "itemType": "Material",
+    "iconFile": "item_corp_cabbage_seed_1.webp",
+    "tier": 2,
+    "isLiquid": false,
+    "asTarget": true
+  },
+  {
+    "id": "item_corp_canolaflower_1",
+    "name": "Oilseed Bloom",
+    "itemType": "Material",
+    "iconFile": "item_corp_canolaflower_1.webp",
+    "tier": 3,
+    "isLiquid": false,
+    "asTarget": true
+  },
+  {
+    "id": "item_corp_canolaflower_seed_1",
+    "name": "Oilseeds",
+    "itemType": "Material",
+    "iconFile": "item_corp_canolaflower_seed_1.webp",
+    "tier": 2,
+    "isLiquid": false,
+    "asTarget": true
+  },
+  {
+    "id": "item_corp_mushroom_1",
+    "name": "Relishroom",
+    "itemType": "Material",
+    "iconFile": "item_corp_mushroom_1.webp",
+    "tier": 3,
+    "isLiquid": false,
+    "asTarget": true
+  },
+  {
+    "id": "item_corp_mushroom_seed_1",
+    "name": "Relishroom Spores",
+    "itemType": "Material",
+    "iconFile": "item_corp_mushroom_seed_1.webp",
+    "tier": 2,
+    "isLiquid": false,
+    "asTarget": true
+  },
+  {
+    "id": "item_corp_potato_1",
+    "name": "Pingtuber",
+    "itemType": "Material",
+    "iconFile": "item_corp_potato_1.webp",
+    "tier": 2,
+    "isLiquid": false,
+    "asTarget": true
+  },
+  {
+    "id": "item_corp_potato_seed_1",
+    "name": "Pingtuber Cutting",
+    "itemType": "Material",
+    "iconFile": "item_corp_potato_seed_1.webp",
+    "tier": 2,
+    "isLiquid": false,
+    "asTarget": true
+  },
+  {
+    "id": "item_corp_strawberry_1",
+    "name": "Sourberry",
+    "itemType": "Material",
+    "iconFile": "item_corp_strawberry_1.webp",
+    "tier": 3,
+    "isLiquid": false,
+    "asTarget": true
+  },
+  {
+    "id": "item_corp_strawberry_seed_1",
+    "name": "Sourberry Seeds",
+    "itemType": "Material",
+    "iconFile": "item_corp_strawberry_seed_1.webp",
+    "tier": 2,
+    "isLiquid": false,
+    "asTarget": true
+  },
+  {
+    "id": "item_corp_sugarcane_1",
+    "name": "Crunchcane",
+    "itemType": "Material",
+    "iconFile": "item_corp_sugarcane_1.webp",
+    "tier": 3,
+    "isLiquid": false,
+    "asTarget": true
+  },
+  {
+    "id": "item_corp_sugarcane_seed_1",
+    "name": "Crunchcane Cutting",
+    "itemType": "Material",
+    "iconFile": "item_corp_sugarcane_seed_1.webp",
+    "tier": 2,
+    "isLiquid": false,
+    "asTarget": true
+  },
+  {
+    "id": "item_corp_tomato_1",
+    "name": "Matoberry",
+    "itemType": "Material",
+    "iconFile": "item_corp_tomato_1.webp",
+    "tier": 2,
+    "isLiquid": false,
+    "asTarget": true
+  },
+  {
+    "id": "item_corp_tomato_seed_1",
+    "name": "Matoberry Seeds",
+    "itemType": "Material",
+    "iconFile": "item_corp_tomato_seed_1.webp",
+    "tier": 2,
+    "isLiquid": false,
+    "asTarget": true
+  },
+  {
+    "id": "item_corp_whitegourd_1",
+    "name": "Whitemelon",
+    "itemType": "Material",
+    "iconFile": "item_corp_whitegourd_1.webp",
+    "tier": 3,
+    "isLiquid": false,
+    "asTarget": true
+  },
+  {
+    "id": "item_corp_whitegourd_seed_1",
+    "name": "Whitemelon Seeds",
+    "itemType": "Material",
+    "iconFile": "item_corp_whitegourd_seed_1.webp",
+    "tier": 2,
+    "isLiquid": false,
+    "asTarget": true
+  },
+  {
+    "id": "item_gas_copper_bright_clear",
+    "name": "Clean Lucidolite Gas",
+    "itemType": "Material",
+    "iconFile": "item_gas_copper_bright_clear.webp",
+    "tier": 4,
+    "isLiquid": true,
+    "asTarget": true
+  },
+  {
+    "id": "item_gas_copper_bright_turbid",
+    "name": "Turbid Lucidolite Gas",
+    "itemType": "Material",
+    "iconFile": "item_gas_copper_bright_turbid.webp",
+    "tier": 4,
+    "isLiquid": true,
+    "asTarget": true
+  },
+  {
+    "id": "item_gas_copper_enr_heng",
+    "name": "Equprium Gas",
+    "itemType": "Material",
+    "iconFile": "item_gas_copper_enr_heng.webp",
+    "tier": 4,
+    "isLiquid": true,
+    "asTarget": true
+  },
+  {
+    "id": "item_gas_xiranite_enr_heng",
+    "name": "Equiragen",
+    "itemType": "Material",
+    "iconFile": "item_gas_xiranite_enr_heng.webp",
+    "tier": 4,
+    "isLiquid": true,
+    "asTarget": true
+  },
+  {
+    "id": "item_gasjar_copper_gas_copper_bright_clear",
+    "name": "Cuprium Canister (Filled with Clean Lucidolite Gas)",
+    "itemType": "Material",
+    "iconFile": "item_gasjar_copper_gas_copper_bright_clear.webp",
+    "tier": 3,
+    "isLiquid": false,
+    "asTarget": true,
+    "fillIcon": "item_gas_copper_bright_clear.webp"
+  },
+  {
+    "id": "item_gasjar_copper_gas_copper_bright_turbid",
+    "name": "Cuprium Canister (Filled with Turbid Lucidolite Gas)",
+    "itemType": "Material",
+    "iconFile": "item_gasjar_copper_gas_copper_bright_turbid.webp",
+    "tier": 3,
+    "isLiquid": false,
+    "asTarget": true,
+    "fillIcon": "item_gas_copper_bright_turbid.webp"
+  },
+  {
+    "id": "item_gasjar_copper_gas_copper_enr_heng",
+    "name": "Cuprium Canister (Filled with Equprium Gas)",
+    "itemType": "Material",
+    "iconFile": "item_gasjar_copper_gas_copper_enr_heng.webp",
+    "tier": 3,
+    "isLiquid": false,
+    "asTarget": true,
+    "fillIcon": "item_gas_copper_enr_heng.webp"
+  },
+  {
+    "id": "item_gasjar_copper_gas_xiranite_enr_heng",
+    "name": "Cuprium Canister (Filled with Equiragen)",
+    "itemType": "Material",
+    "iconFile": "item_gasjar_copper_gas_xiranite_enr_heng.webp",
+    "tier": 3,
+    "isLiquid": false,
+    "asTarget": true,
+    "fillIcon": "item_gas_xiranite_enr_heng.webp"
+  },
+  {
+    "id": "item_inn_drink_10",
+    "name": "Bottled Duskberry Juice",
+    "itemType": "Material",
+    "iconFile": "item_inn_drink_10.webp",
+    "tier": 5,
+    "isLiquid": false,
+    "asTarget": true
+  },
+  {
+    "id": "item_inn_drink_2",
+    "name": "Bottled Milk",
+    "itemType": "Material",
+    "iconFile": "item_inn_drink_2.webp",
+    "tier": 2,
+    "isLiquid": false,
+    "asTarget": true
+  },
+  {
+    "id": "item_inn_drink_4",
+    "name": "Bottled Canejuice",
+    "itemType": "Material",
+    "iconFile": "item_inn_drink_4.webp",
+    "tier": 3,
+    "isLiquid": false,
+    "asTarget": true
+  },
+  {
+    "id": "item_inn_drink_7",
+    "name": "Bottled Milk [A]",
+    "itemType": "Material",
+    "iconFile": "item_inn_drink_7.webp",
+    "tier": 4,
+    "isLiquid": false,
+    "asTarget": true
+  },
+  {
+    "id": "item_proc_battery_6",
+    "name": "HC Wuling Battery",
+    "itemType": "Material",
+    "iconFile": "item_proc_battery_6.webp",
+    "tier": 4,
+    "isLiquid": false,
+    "asTarget": true
+  },
+  {
+    "id": "item_ranch_fodder_1",
+    "name": "Yummy Feed",
+    "itemType": "Material",
+    "iconFile": "item_ranch_fodder_1.webp",
+    "tier": 3,
+    "isLiquid": false,
+    "asTarget": true
+  },
+  {
+    "id": "item_ranch_fodder_2",
+    "name": "Double-Yummy Feed",
+    "itemType": "Material",
+    "iconFile": "item_ranch_fodder_2.webp",
+    "tier": 4,
+    "isLiquid": false,
+    "asTarget": true
+  },
+  {
+    "id": "item_ranch_milk_1",
+    "name": "Milk",
+    "itemType": "Material",
+    "iconFile": "item_ranch_milk_1.webp",
+    "tier": 2,
+    "isLiquid": false,
+    "asTarget": true
+  },
+  {
+    "id": "item_ranch_milk_2",
+    "name": "Milk [A]",
+    "itemType": "Material",
+    "iconFile": "item_ranch_milk_2.webp",
+    "tier": 4,
+    "isLiquid": false,
+    "asTarget": true
+  },
+  {
+    "id": "item_xiranite_enr_heng",
+    "name": "Equiranite",
+    "itemType": "Material",
+    "iconFile": "item_xiranite_enr_heng.webp",
+    "tier": 3,
+    "isLiquid": false,
+    "asTarget": true
+  },
+  {
+    "id": "item_xiranite_hui",
+    "name": "Turbidarite",
+    "itemType": "Material",
+    "iconFile": "item_xiranite_hui.webp",
+    "tier": 3,
+    "isLiquid": false,
+    "asTarget": true
+  },
+  {
+    "id": "item_xiranite_ming",
+    "name": "Luminarite",
+    "itemType": "Material",
+    "iconFile": "item_xiranite_ming.webp",
+    "tier": 3,
+    "isLiquid": false,
+    "asTarget": true
   }
 ]
