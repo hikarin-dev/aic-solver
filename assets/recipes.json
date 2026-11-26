@@ -436,6 +436,19 @@
       "beltOutPorts": 0,
       "pipeOutPorts": 0,
       "cacheSlots": 1
+    },
+    {
+      "id": "magic_spawner_2",
+      "power": 0,
+      "tier": 4,
+      "name": "Bipolar Forge of Luminance",
+      "iconFile": "magic_spawner_2.webp",
+      "bandwidth": 2,
+      "beltInPorts": 0,
+      "pipeInPorts": 1,
+      "beltOutPorts": 0,
+      "pipeOutPorts": 0,
+      "cacheSlots": 1
     }
   ],
   "recipes": [
@@ -10145,7 +10158,7 @@
       "inputs": [
         {
           "itemId": "item_copper_nugget",
-          "amount": 6.0
+          "amount": 30.0
         },
         {
           "itemId": "item_gas_xiranite",
@@ -10155,7 +10168,7 @@
       "outputs": [
         {
           "itemId": "item_copper_enr_heng",
-          "amount": 6.0
+          "amount": 30.0
         }
       ],
       "facilityId": "magic_spawner_1",
@@ -10169,7 +10182,9 @@
         "id": "magic_heng",
         "tier": 1,
         "chance": 0.4,
-        "forgesPerArray": 2
+        "rollsPerArray": 150.0,
+        "projectionsPerArray": 2,
+        "projectionsPerForge": 1
       }
     },
     {
@@ -10177,7 +10192,7 @@
       "inputs": [
         {
           "itemId": "item_copper_nugget",
-          "amount": 6.0
+          "amount": 30.0
         },
         {
           "itemId": "item_gas_xiranite",
@@ -10187,7 +10202,7 @@
       "outputs": [
         {
           "itemId": "item_copper_enr_heng",
-          "amount": 6.0
+          "amount": 30.0
         }
       ],
       "facilityId": "magic_spawner_1",
@@ -10201,7 +10216,9 @@
         "id": "magic_heng",
         "tier": 2,
         "chance": 0.8,
-        "forgesPerArray": 4
+        "rollsPerArray": 150.0,
+        "projectionsPerArray": 4,
+        "projectionsPerForge": 1
       }
     },
     {
@@ -10209,7 +10226,7 @@
       "inputs": [
         {
           "itemId": "item_xiranite_powder",
-          "amount": 6.0
+          "amount": 30.0
         },
         {
           "itemId": "item_gas_xiranite",
@@ -10219,7 +10236,7 @@
       "outputs": [
         {
           "itemId": "item_xiranite_enr_heng",
-          "amount": 6.0
+          "amount": 30.0
         }
       ],
       "facilityId": "magic_spawner_1",
@@ -10233,7 +10250,9 @@
         "id": "magic_heng",
         "tier": 1,
         "chance": 0.4,
-        "forgesPerArray": 2
+        "rollsPerArray": 150.0,
+        "projectionsPerArray": 2,
+        "projectionsPerForge": 1
       }
     },
     {
@@ -10241,7 +10260,7 @@
       "inputs": [
         {
           "itemId": "item_xiranite_powder",
-          "amount": 6.0
+          "amount": 30.0
         },
         {
           "itemId": "item_gas_xiranite",
@@ -10251,7 +10270,7 @@
       "outputs": [
         {
           "itemId": "item_xiranite_enr_heng",
-          "amount": 6.0
+          "amount": 30.0
         }
       ],
       "facilityId": "magic_spawner_1",
@@ -10265,7 +10284,9 @@
         "id": "magic_heng",
         "tier": 2,
         "chance": 0.8,
-        "forgesPerArray": 4
+        "rollsPerArray": 150.0,
+        "projectionsPerArray": 4,
+        "projectionsPerForge": 1
       }
     },
     {
@@ -10273,7 +10294,7 @@
       "inputs": [
         {
           "itemId": "item_copper_nugget",
-          "amount": 6.0
+          "amount": 30.0
         },
         {
           "itemId": "item_gas_xiranite",
@@ -10283,7 +10304,7 @@
       "outputs": [
         {
           "itemId": "item_copper_hui",
-          "amount": 6.0
+          "amount": 30.0
         }
       ],
       "facilityId": "magic_spawner_1",
@@ -10297,7 +10318,9 @@
         "id": "magic_hui",
         "tier": 1,
         "chance": 0.2,
-        "forgesPerArray": 1
+        "rollsPerArray": 150.0,
+        "projectionsPerArray": 1,
+        "projectionsPerForge": 1
       }
     },
     {
@@ -10305,7 +10328,7 @@
       "inputs": [
         {
           "itemId": "item_copper_nugget",
-          "amount": 6.0
+          "amount": 30.0
         },
         {
           "itemId": "item_gas_xiranite",
@@ -10315,7 +10338,7 @@
       "outputs": [
         {
           "itemId": "item_copper_hui",
-          "amount": 6.0
+          "amount": 30.0
         }
       ],
       "facilityId": "magic_spawner_1",
@@ -10329,7 +10352,9 @@
         "id": "magic_hui",
         "tier": 2,
         "chance": 0.4,
-        "forgesPerArray": 2
+        "rollsPerArray": 150.0,
+        "projectionsPerArray": 2,
+        "projectionsPerForge": 1
       }
     },
     {
@@ -10337,7 +10362,7 @@
       "inputs": [
         {
           "itemId": "item_copper_nugget",
-          "amount": 6.0
+          "amount": 30.0
         },
         {
           "itemId": "item_gas_xiranite",
@@ -10347,7 +10372,7 @@
       "outputs": [
         {
           "itemId": "item_copper_hui",
-          "amount": 6.0
+          "amount": 30.0
         }
       ],
       "facilityId": "magic_spawner_1",
@@ -10361,7 +10386,9 @@
         "id": "magic_hui",
         "tier": 3,
         "chance": 0.6,
-        "forgesPerArray": 3
+        "rollsPerArray": 150.0,
+        "projectionsPerArray": 3,
+        "projectionsPerForge": 1
       }
     },
     {
@@ -10369,7 +10396,7 @@
       "inputs": [
         {
           "itemId": "item_copper_nugget",
-          "amount": 7.5
+          "amount": 37.5
         },
         {
           "itemId": "item_gas_xiranite",
@@ -10379,7 +10406,7 @@
       "outputs": [
         {
           "itemId": "item_copper_hui",
-          "amount": 7.5
+          "amount": 37.5
         }
       ],
       "facilityId": "magic_spawner_1",
@@ -10393,7 +10420,9 @@
         "id": "magic_hui",
         "tier": 4,
         "chance": 1.0,
-        "forgesPerArray": 4
+        "rollsPerArray": 150.0,
+        "projectionsPerArray": 4,
+        "projectionsPerForge": 1
       }
     },
     {
@@ -10401,7 +10430,7 @@
       "inputs": [
         {
           "itemId": "item_xiranite_powder",
-          "amount": 6.0
+          "amount": 30.0
         },
         {
           "itemId": "item_gas_xiranite",
@@ -10411,7 +10440,7 @@
       "outputs": [
         {
           "itemId": "item_xiranite_hui",
-          "amount": 6.0
+          "amount": 30.0
         }
       ],
       "facilityId": "magic_spawner_1",
@@ -10425,7 +10454,9 @@
         "id": "magic_hui",
         "tier": 1,
         "chance": 0.2,
-        "forgesPerArray": 1
+        "rollsPerArray": 150.0,
+        "projectionsPerArray": 1,
+        "projectionsPerForge": 1
       }
     },
     {
@@ -10433,7 +10464,7 @@
       "inputs": [
         {
           "itemId": "item_xiranite_powder",
-          "amount": 6.0
+          "amount": 30.0
         },
         {
           "itemId": "item_gas_xiranite",
@@ -10443,7 +10474,7 @@
       "outputs": [
         {
           "itemId": "item_xiranite_hui",
-          "amount": 6.0
+          "amount": 30.0
         }
       ],
       "facilityId": "magic_spawner_1",
@@ -10457,7 +10488,9 @@
         "id": "magic_hui",
         "tier": 2,
         "chance": 0.4,
-        "forgesPerArray": 2
+        "rollsPerArray": 150.0,
+        "projectionsPerArray": 2,
+        "projectionsPerForge": 1
       }
     },
     {
@@ -10465,7 +10498,7 @@
       "inputs": [
         {
           "itemId": "item_xiranite_powder",
-          "amount": 6.0
+          "amount": 30.0
         },
         {
           "itemId": "item_gas_xiranite",
@@ -10475,7 +10508,7 @@
       "outputs": [
         {
           "itemId": "item_xiranite_hui",
-          "amount": 6.0
+          "amount": 30.0
         }
       ],
       "facilityId": "magic_spawner_1",
@@ -10489,7 +10522,9 @@
         "id": "magic_hui",
         "tier": 3,
         "chance": 0.6,
-        "forgesPerArray": 3
+        "rollsPerArray": 150.0,
+        "projectionsPerArray": 3,
+        "projectionsPerForge": 1
       }
     },
     {
@@ -10497,7 +10532,7 @@
       "inputs": [
         {
           "itemId": "item_xiranite_powder",
-          "amount": 7.5
+          "amount": 37.5
         },
         {
           "itemId": "item_gas_xiranite",
@@ -10507,7 +10542,7 @@
       "outputs": [
         {
           "itemId": "item_xiranite_hui",
-          "amount": 7.5
+          "amount": 37.5
         }
       ],
       "facilityId": "magic_spawner_1",
@@ -10521,7 +10556,9 @@
         "id": "magic_hui",
         "tier": 4,
         "chance": 1.0,
-        "forgesPerArray": 4
+        "rollsPerArray": 150.0,
+        "projectionsPerArray": 4,
+        "projectionsPerForge": 1
       }
     },
     {
@@ -10529,7 +10566,7 @@
       "inputs": [
         {
           "itemId": "item_copper_nugget",
-          "amount": 6.0
+          "amount": 30.0
         },
         {
           "itemId": "item_gas_xiranite",
@@ -10539,7 +10576,7 @@
       "outputs": [
         {
           "itemId": "item_copper_ming",
-          "amount": 6.0
+          "amount": 30.0
         }
       ],
       "facilityId": "magic_spawner_1",
@@ -10553,7 +10590,9 @@
         "id": "magic_ming",
         "tier": 1,
         "chance": 0.2,
-        "forgesPerArray": 1
+        "rollsPerArray": 150.0,
+        "projectionsPerArray": 1,
+        "projectionsPerForge": 1
       }
     },
     {
@@ -10561,7 +10600,7 @@
       "inputs": [
         {
           "itemId": "item_copper_nugget",
-          "amount": 6.0
+          "amount": 30.0
         },
         {
           "itemId": "item_gas_xiranite",
@@ -10571,7 +10610,7 @@
       "outputs": [
         {
           "itemId": "item_copper_ming",
-          "amount": 6.0
+          "amount": 30.0
         }
       ],
       "facilityId": "magic_spawner_1",
@@ -10585,7 +10624,9 @@
         "id": "magic_ming",
         "tier": 2,
         "chance": 0.4,
-        "forgesPerArray": 2
+        "rollsPerArray": 150.0,
+        "projectionsPerArray": 2,
+        "projectionsPerForge": 1
       }
     },
     {
@@ -10593,7 +10634,7 @@
       "inputs": [
         {
           "itemId": "item_copper_nugget",
-          "amount": 6.0
+          "amount": 30.0
         },
         {
           "itemId": "item_gas_xiranite",
@@ -10603,7 +10644,7 @@
       "outputs": [
         {
           "itemId": "item_copper_ming",
-          "amount": 6.0
+          "amount": 30.0
         }
       ],
       "facilityId": "magic_spawner_1",
@@ -10617,7 +10658,9 @@
         "id": "magic_ming",
         "tier": 3,
         "chance": 0.6,
-        "forgesPerArray": 3
+        "rollsPerArray": 150.0,
+        "projectionsPerArray": 3,
+        "projectionsPerForge": 1
       }
     },
     {
@@ -10625,7 +10668,7 @@
       "inputs": [
         {
           "itemId": "item_copper_nugget",
-          "amount": 7.5
+          "amount": 37.5
         },
         {
           "itemId": "item_gas_xiranite",
@@ -10635,7 +10678,7 @@
       "outputs": [
         {
           "itemId": "item_copper_ming",
-          "amount": 7.5
+          "amount": 37.5
         }
       ],
       "facilityId": "magic_spawner_1",
@@ -10649,7 +10692,9 @@
         "id": "magic_ming",
         "tier": 4,
         "chance": 1.0,
-        "forgesPerArray": 4
+        "rollsPerArray": 150.0,
+        "projectionsPerArray": 4,
+        "projectionsPerForge": 1
       }
     },
     {
@@ -10657,7 +10702,7 @@
       "inputs": [
         {
           "itemId": "item_xiranite_powder",
-          "amount": 6.0
+          "amount": 30.0
         },
         {
           "itemId": "item_gas_xiranite",
@@ -10667,7 +10712,7 @@
       "outputs": [
         {
           "itemId": "item_xiranite_ming",
-          "amount": 6.0
+          "amount": 30.0
         }
       ],
       "facilityId": "magic_spawner_1",
@@ -10681,7 +10726,9 @@
         "id": "magic_ming",
         "tier": 1,
         "chance": 0.2,
-        "forgesPerArray": 1
+        "rollsPerArray": 150.0,
+        "projectionsPerArray": 1,
+        "projectionsPerForge": 1
       }
     },
     {
@@ -10689,7 +10736,7 @@
       "inputs": [
         {
           "itemId": "item_xiranite_powder",
-          "amount": 6.0
+          "amount": 30.0
         },
         {
           "itemId": "item_gas_xiranite",
@@ -10699,7 +10746,7 @@
       "outputs": [
         {
           "itemId": "item_xiranite_ming",
-          "amount": 6.0
+          "amount": 30.0
         }
       ],
       "facilityId": "magic_spawner_1",
@@ -10713,7 +10760,9 @@
         "id": "magic_ming",
         "tier": 2,
         "chance": 0.4,
-        "forgesPerArray": 2
+        "rollsPerArray": 150.0,
+        "projectionsPerArray": 2,
+        "projectionsPerForge": 1
       }
     },
     {
@@ -10721,7 +10770,7 @@
       "inputs": [
         {
           "itemId": "item_xiranite_powder",
-          "amount": 6.0
+          "amount": 30.0
         },
         {
           "itemId": "item_gas_xiranite",
@@ -10731,7 +10780,7 @@
       "outputs": [
         {
           "itemId": "item_xiranite_ming",
-          "amount": 6.0
+          "amount": 30.0
         }
       ],
       "facilityId": "magic_spawner_1",
@@ -10745,7 +10794,9 @@
         "id": "magic_ming",
         "tier": 3,
         "chance": 0.6,
-        "forgesPerArray": 3
+        "rollsPerArray": 150.0,
+        "projectionsPerArray": 3,
+        "projectionsPerForge": 1
       }
     },
     {
@@ -10753,7 +10804,7 @@
       "inputs": [
         {
           "itemId": "item_xiranite_powder",
-          "amount": 7.5
+          "amount": 37.5
         },
         {
           "itemId": "item_gas_xiranite",
@@ -10763,7 +10814,7 @@
       "outputs": [
         {
           "itemId": "item_xiranite_ming",
-          "amount": 7.5
+          "amount": 37.5
         }
       ],
       "facilityId": "magic_spawner_1",
@@ -10777,7 +10828,9 @@
         "id": "magic_ming",
         "tier": 4,
         "chance": 1.0,
-        "forgesPerArray": 4
+        "rollsPerArray": 150.0,
+        "projectionsPerArray": 4,
+        "projectionsPerForge": 1
       }
     },
     {
@@ -11759,6 +11812,686 @@
         "item_copper_xiranite_ming",
         "item_xiranite_ming"
       ]
+    },
+    {
+      "id": "formation_magic_heng_item_copper_enr_heng_1_bipolar",
+      "inputs": [
+        {
+          "itemId": "item_copper_nugget",
+          "amount": 60.0
+        },
+        {
+          "itemId": "item_gas_xiranite",
+          "amount": 6.0
+        }
+      ],
+      "outputs": [
+        {
+          "itemId": "item_copper_enr_heng",
+          "amount": 60.0
+        }
+      ],
+      "facilityId": "magic_spawner_2",
+      "craftingTime": 60.0,
+      "beltIn": 0,
+      "pipeIn": 1,
+      "beltOut": 0,
+      "pipeOut": 0,
+      "buffers": [],
+      "formation": {
+        "id": "magic_heng",
+        "tier": 1,
+        "chance": 0.4,
+        "rollsPerArray": 150.0,
+        "projectionsPerArray": 2,
+        "projectionsPerForge": 2
+      }
+    },
+    {
+      "id": "formation_magic_heng_item_copper_enr_heng_2_bipolar",
+      "inputs": [
+        {
+          "itemId": "item_copper_nugget",
+          "amount": 60.0
+        },
+        {
+          "itemId": "item_gas_xiranite",
+          "amount": 6.0
+        }
+      ],
+      "outputs": [
+        {
+          "itemId": "item_copper_enr_heng",
+          "amount": 60.0
+        }
+      ],
+      "facilityId": "magic_spawner_2",
+      "craftingTime": 60.0,
+      "beltIn": 0,
+      "pipeIn": 1,
+      "beltOut": 0,
+      "pipeOut": 0,
+      "buffers": [],
+      "formation": {
+        "id": "magic_heng",
+        "tier": 2,
+        "chance": 0.8,
+        "rollsPerArray": 150.0,
+        "projectionsPerArray": 4,
+        "projectionsPerForge": 2
+      }
+    },
+    {
+      "id": "formation_magic_heng_item_xiranite_enr_heng_1_bipolar",
+      "inputs": [
+        {
+          "itemId": "item_xiranite_powder",
+          "amount": 60.0
+        },
+        {
+          "itemId": "item_gas_xiranite",
+          "amount": 6.0
+        }
+      ],
+      "outputs": [
+        {
+          "itemId": "item_xiranite_enr_heng",
+          "amount": 60.0
+        }
+      ],
+      "facilityId": "magic_spawner_2",
+      "craftingTime": 60.0,
+      "beltIn": 0,
+      "pipeIn": 1,
+      "beltOut": 0,
+      "pipeOut": 0,
+      "buffers": [],
+      "formation": {
+        "id": "magic_heng",
+        "tier": 1,
+        "chance": 0.4,
+        "rollsPerArray": 150.0,
+        "projectionsPerArray": 2,
+        "projectionsPerForge": 2
+      }
+    },
+    {
+      "id": "formation_magic_heng_item_xiranite_enr_heng_2_bipolar",
+      "inputs": [
+        {
+          "itemId": "item_xiranite_powder",
+          "amount": 60.0
+        },
+        {
+          "itemId": "item_gas_xiranite",
+          "amount": 6.0
+        }
+      ],
+      "outputs": [
+        {
+          "itemId": "item_xiranite_enr_heng",
+          "amount": 60.0
+        }
+      ],
+      "facilityId": "magic_spawner_2",
+      "craftingTime": 60.0,
+      "beltIn": 0,
+      "pipeIn": 1,
+      "beltOut": 0,
+      "pipeOut": 0,
+      "buffers": [],
+      "formation": {
+        "id": "magic_heng",
+        "tier": 2,
+        "chance": 0.8,
+        "rollsPerArray": 150.0,
+        "projectionsPerArray": 4,
+        "projectionsPerForge": 2
+      }
+    },
+    {
+      "id": "formation_magic_hui_item_copper_hui_1_bipolar",
+      "inputs": [
+        {
+          "itemId": "item_copper_nugget",
+          "amount": 60.0
+        },
+        {
+          "itemId": "item_gas_xiranite",
+          "amount": 6.0
+        }
+      ],
+      "outputs": [
+        {
+          "itemId": "item_copper_hui",
+          "amount": 60.0
+        }
+      ],
+      "facilityId": "magic_spawner_2",
+      "craftingTime": 60.0,
+      "beltIn": 0,
+      "pipeIn": 1,
+      "beltOut": 0,
+      "pipeOut": 0,
+      "buffers": [],
+      "formation": {
+        "id": "magic_hui",
+        "tier": 1,
+        "chance": 0.2,
+        "rollsPerArray": 150.0,
+        "projectionsPerArray": 1,
+        "projectionsPerForge": 2
+      }
+    },
+    {
+      "id": "formation_magic_hui_item_copper_hui_2_bipolar",
+      "inputs": [
+        {
+          "itemId": "item_copper_nugget",
+          "amount": 60.0
+        },
+        {
+          "itemId": "item_gas_xiranite",
+          "amount": 6.0
+        }
+      ],
+      "outputs": [
+        {
+          "itemId": "item_copper_hui",
+          "amount": 60.0
+        }
+      ],
+      "facilityId": "magic_spawner_2",
+      "craftingTime": 60.0,
+      "beltIn": 0,
+      "pipeIn": 1,
+      "beltOut": 0,
+      "pipeOut": 0,
+      "buffers": [],
+      "formation": {
+        "id": "magic_hui",
+        "tier": 2,
+        "chance": 0.4,
+        "rollsPerArray": 150.0,
+        "projectionsPerArray": 2,
+        "projectionsPerForge": 2
+      }
+    },
+    {
+      "id": "formation_magic_hui_item_copper_hui_3_bipolar",
+      "inputs": [
+        {
+          "itemId": "item_copper_nugget",
+          "amount": 60.0
+        },
+        {
+          "itemId": "item_gas_xiranite",
+          "amount": 6.0
+        }
+      ],
+      "outputs": [
+        {
+          "itemId": "item_copper_hui",
+          "amount": 60.0
+        }
+      ],
+      "facilityId": "magic_spawner_2",
+      "craftingTime": 60.0,
+      "beltIn": 0,
+      "pipeIn": 1,
+      "beltOut": 0,
+      "pipeOut": 0,
+      "buffers": [],
+      "formation": {
+        "id": "magic_hui",
+        "tier": 3,
+        "chance": 0.6,
+        "rollsPerArray": 150.0,
+        "projectionsPerArray": 3,
+        "projectionsPerForge": 2
+      }
+    },
+    {
+      "id": "formation_magic_hui_item_copper_hui_4_bipolar",
+      "inputs": [
+        {
+          "itemId": "item_copper_nugget",
+          "amount": 75.0
+        },
+        {
+          "itemId": "item_gas_xiranite",
+          "amount": 6.0
+        }
+      ],
+      "outputs": [
+        {
+          "itemId": "item_copper_hui",
+          "amount": 75.0
+        }
+      ],
+      "facilityId": "magic_spawner_2",
+      "craftingTime": 60.0,
+      "beltIn": 0,
+      "pipeIn": 1,
+      "beltOut": 0,
+      "pipeOut": 0,
+      "buffers": [],
+      "formation": {
+        "id": "magic_hui",
+        "tier": 4,
+        "chance": 1.0,
+        "rollsPerArray": 150.0,
+        "projectionsPerArray": 4,
+        "projectionsPerForge": 2
+      }
+    },
+    {
+      "id": "formation_magic_hui_item_xiranite_hui_1_bipolar",
+      "inputs": [
+        {
+          "itemId": "item_xiranite_powder",
+          "amount": 60.0
+        },
+        {
+          "itemId": "item_gas_xiranite",
+          "amount": 6.0
+        }
+      ],
+      "outputs": [
+        {
+          "itemId": "item_xiranite_hui",
+          "amount": 60.0
+        }
+      ],
+      "facilityId": "magic_spawner_2",
+      "craftingTime": 60.0,
+      "beltIn": 0,
+      "pipeIn": 1,
+      "beltOut": 0,
+      "pipeOut": 0,
+      "buffers": [],
+      "formation": {
+        "id": "magic_hui",
+        "tier": 1,
+        "chance": 0.2,
+        "rollsPerArray": 150.0,
+        "projectionsPerArray": 1,
+        "projectionsPerForge": 2
+      }
+    },
+    {
+      "id": "formation_magic_hui_item_xiranite_hui_2_bipolar",
+      "inputs": [
+        {
+          "itemId": "item_xiranite_powder",
+          "amount": 60.0
+        },
+        {
+          "itemId": "item_gas_xiranite",
+          "amount": 6.0
+        }
+      ],
+      "outputs": [
+        {
+          "itemId": "item_xiranite_hui",
+          "amount": 60.0
+        }
+      ],
+      "facilityId": "magic_spawner_2",
+      "craftingTime": 60.0,
+      "beltIn": 0,
+      "pipeIn": 1,
+      "beltOut": 0,
+      "pipeOut": 0,
+      "buffers": [],
+      "formation": {
+        "id": "magic_hui",
+        "tier": 2,
+        "chance": 0.4,
+        "rollsPerArray": 150.0,
+        "projectionsPerArray": 2,
+        "projectionsPerForge": 2
+      }
+    },
+    {
+      "id": "formation_magic_hui_item_xiranite_hui_3_bipolar",
+      "inputs": [
+        {
+          "itemId": "item_xiranite_powder",
+          "amount": 60.0
+        },
+        {
+          "itemId": "item_gas_xiranite",
+          "amount": 6.0
+        }
+      ],
+      "outputs": [
+        {
+          "itemId": "item_xiranite_hui",
+          "amount": 60.0
+        }
+      ],
+      "facilityId": "magic_spawner_2",
+      "craftingTime": 60.0,
+      "beltIn": 0,
+      "pipeIn": 1,
+      "beltOut": 0,
+      "pipeOut": 0,
+      "buffers": [],
+      "formation": {
+        "id": "magic_hui",
+        "tier": 3,
+        "chance": 0.6,
+        "rollsPerArray": 150.0,
+        "projectionsPerArray": 3,
+        "projectionsPerForge": 2
+      }
+    },
+    {
+      "id": "formation_magic_hui_item_xiranite_hui_4_bipolar",
+      "inputs": [
+        {
+          "itemId": "item_xiranite_powder",
+          "amount": 75.0
+        },
+        {
+          "itemId": "item_gas_xiranite",
+          "amount": 6.0
+        }
+      ],
+      "outputs": [
+        {
+          "itemId": "item_xiranite_hui",
+          "amount": 75.0
+        }
+      ],
+      "facilityId": "magic_spawner_2",
+      "craftingTime": 60.0,
+      "beltIn": 0,
+      "pipeIn": 1,
+      "beltOut": 0,
+      "pipeOut": 0,
+      "buffers": [],
+      "formation": {
+        "id": "magic_hui",
+        "tier": 4,
+        "chance": 1.0,
+        "rollsPerArray": 150.0,
+        "projectionsPerArray": 4,
+        "projectionsPerForge": 2
+      }
+    },
+    {
+      "id": "formation_magic_ming_item_copper_ming_1_bipolar",
+      "inputs": [
+        {
+          "itemId": "item_copper_nugget",
+          "amount": 60.0
+        },
+        {
+          "itemId": "item_gas_xiranite",
+          "amount": 6.0
+        }
+      ],
+      "outputs": [
+        {
+          "itemId": "item_copper_ming",
+          "amount": 60.0
+        }
+      ],
+      "facilityId": "magic_spawner_2",
+      "craftingTime": 60.0,
+      "beltIn": 0,
+      "pipeIn": 1,
+      "beltOut": 0,
+      "pipeOut": 0,
+      "buffers": [],
+      "formation": {
+        "id": "magic_ming",
+        "tier": 1,
+        "chance": 0.2,
+        "rollsPerArray": 150.0,
+        "projectionsPerArray": 1,
+        "projectionsPerForge": 2
+      }
+    },
+    {
+      "id": "formation_magic_ming_item_copper_ming_2_bipolar",
+      "inputs": [
+        {
+          "itemId": "item_copper_nugget",
+          "amount": 60.0
+        },
+        {
+          "itemId": "item_gas_xiranite",
+          "amount": 6.0
+        }
+      ],
+      "outputs": [
+        {
+          "itemId": "item_copper_ming",
+          "amount": 60.0
+        }
+      ],
+      "facilityId": "magic_spawner_2",
+      "craftingTime": 60.0,
+      "beltIn": 0,
+      "pipeIn": 1,
+      "beltOut": 0,
+      "pipeOut": 0,
+      "buffers": [],
+      "formation": {
+        "id": "magic_ming",
+        "tier": 2,
+        "chance": 0.4,
+        "rollsPerArray": 150.0,
+        "projectionsPerArray": 2,
+        "projectionsPerForge": 2
+      }
+    },
+    {
+      "id": "formation_magic_ming_item_copper_ming_3_bipolar",
+      "inputs": [
+        {
+          "itemId": "item_copper_nugget",
+          "amount": 60.0
+        },
+        {
+          "itemId": "item_gas_xiranite",
+          "amount": 6.0
+        }
+      ],
+      "outputs": [
+        {
+          "itemId": "item_copper_ming",
+          "amount": 60.0
+        }
+      ],
+      "facilityId": "magic_spawner_2",
+      "craftingTime": 60.0,
+      "beltIn": 0,
+      "pipeIn": 1,
+      "beltOut": 0,
+      "pipeOut": 0,
+      "buffers": [],
+      "formation": {
+        "id": "magic_ming",
+        "tier": 3,
+        "chance": 0.6,
+        "rollsPerArray": 150.0,
+        "projectionsPerArray": 3,
+        "projectionsPerForge": 2
+      }
+    },
+    {
+      "id": "formation_magic_ming_item_copper_ming_4_bipolar",
+      "inputs": [
+        {
+          "itemId": "item_copper_nugget",
+          "amount": 75.0
+        },
+        {
+          "itemId": "item_gas_xiranite",
+          "amount": 6.0
+        }
+      ],
+      "outputs": [
+        {
+          "itemId": "item_copper_ming",
+          "amount": 75.0
+        }
+      ],
+      "facilityId": "magic_spawner_2",
+      "craftingTime": 60.0,
+      "beltIn": 0,
+      "pipeIn": 1,
+      "beltOut": 0,
+      "pipeOut": 0,
+      "buffers": [],
+      "formation": {
+        "id": "magic_ming",
+        "tier": 4,
+        "chance": 1.0,
+        "rollsPerArray": 150.0,
+        "projectionsPerArray": 4,
+        "projectionsPerForge": 2
+      }
+    },
+    {
+      "id": "formation_magic_ming_item_xiranite_ming_1_bipolar",
+      "inputs": [
+        {
+          "itemId": "item_xiranite_powder",
+          "amount": 60.0
+        },
+        {
+          "itemId": "item_gas_xiranite",
+          "amount": 6.0
+        }
+      ],
+      "outputs": [
+        {
+          "itemId": "item_xiranite_ming",
+          "amount": 60.0
+        }
+      ],
+      "facilityId": "magic_spawner_2",
+      "craftingTime": 60.0,
+      "beltIn": 0,
+      "pipeIn": 1,
+      "beltOut": 0,
+      "pipeOut": 0,
+      "buffers": [],
+      "formation": {
+        "id": "magic_ming",
+        "tier": 1,
+        "chance": 0.2,
+        "rollsPerArray": 150.0,
+        "projectionsPerArray": 1,
+        "projectionsPerForge": 2
+      }
+    },
+    {
+      "id": "formation_magic_ming_item_xiranite_ming_2_bipolar",
+      "inputs": [
+        {
+          "itemId": "item_xiranite_powder",
+          "amount": 60.0
+        },
+        {
+          "itemId": "item_gas_xiranite",
+          "amount": 6.0
+        }
+      ],
+      "outputs": [
+        {
+          "itemId": "item_xiranite_ming",
+          "amount": 60.0
+        }
+      ],
+      "facilityId": "magic_spawner_2",
+      "craftingTime": 60.0,
+      "beltIn": 0,
+      "pipeIn": 1,
+      "beltOut": 0,
+      "pipeOut": 0,
+      "buffers": [],
+      "formation": {
+        "id": "magic_ming",
+        "tier": 2,
+        "chance": 0.4,
+        "rollsPerArray": 150.0,
+        "projectionsPerArray": 2,
+        "projectionsPerForge": 2
+      }
+    },
+    {
+      "id": "formation_magic_ming_item_xiranite_ming_3_bipolar",
+      "inputs": [
+        {
+          "itemId": "item_xiranite_powder",
+          "amount": 60.0
+        },
+        {
+          "itemId": "item_gas_xiranite",
+          "amount": 6.0
+        }
+      ],
+      "outputs": [
+        {
+          "itemId": "item_xiranite_ming",
+          "amount": 60.0
+        }
+      ],
+      "facilityId": "magic_spawner_2",
+      "craftingTime": 60.0,
+      "beltIn": 0,
+      "pipeIn": 1,
+      "beltOut": 0,
+      "pipeOut": 0,
+      "buffers": [],
+      "formation": {
+        "id": "magic_ming",
+        "tier": 3,
+        "chance": 0.6,
+        "rollsPerArray": 150.0,
+        "projectionsPerArray": 3,
+        "projectionsPerForge": 2
+      }
+    },
+    {
+      "id": "formation_magic_ming_item_xiranite_ming_4_bipolar",
+      "inputs": [
+        {
+          "itemId": "item_xiranite_powder",
+          "amount": 75.0
+        },
+        {
+          "itemId": "item_gas_xiranite",
+          "amount": 6.0
+        }
+      ],
+      "outputs": [
+        {
+          "itemId": "item_xiranite_ming",
+          "amount": 75.0
+        }
+      ],
+      "facilityId": "magic_spawner_2",
+      "craftingTime": 60.0,
+      "beltIn": 0,
+      "pipeIn": 1,
+      "beltOut": 0,
+      "pipeOut": 0,
+      "buffers": [],
+      "formation": {
+        "id": "magic_ming",
+        "tier": 4,
+        "chance": 1.0,
+        "rollsPerArray": 150.0,
+        "projectionsPerArray": 4,
+        "projectionsPerForge": 2
+      }
     }
   ],
   "forcedRawMaterials": [
@@ -12170,7 +12903,27 @@
     "vaporize_item_gas_inert": "Inergen Dispersion",
     "vaporize_item_gas_water": "Aquagen Dispersion",
     "vaporize_item_gas_acid": "Acridgen Dispersion",
-    "vaporize_item_gas_xiranite": "Xiragen Dispersion"
+    "vaporize_item_gas_xiranite": "Xiragen Dispersion",
+    "formation_magic_hui_item_xiranite_hui_2_bipolar": "Turbidarite Creation (T-Array T2, 40%, Bipolar)",
+    "formation_magic_ming_item_copper_ming_1_bipolar": "L-Cuprium Creation (L-Array T1, 20%, Bipolar)",
+    "formation_magic_hui_item_xiranite_hui_1_bipolar": "Turbidarite Creation (T-Array T1, 20%, Bipolar)",
+    "formation_magic_ming_item_copper_ming_2_bipolar": "L-Cuprium Creation (L-Array T2, 40%, Bipolar)",
+    "formation_magic_heng_item_xiranite_enr_heng_2_bipolar": "Equiranite Creation (E-Array T2, 80%, Bipolar)",
+    "formation_magic_hui_item_xiranite_hui_4_bipolar": "Turbidarite Creation (T-Array T4, 100%, Bipolar)",
+    "formation_magic_ming_item_copper_ming_3_bipolar": "L-Cuprium Creation (L-Array T3, 60%, Bipolar)",
+    "formation_magic_heng_item_copper_enr_heng_2_bipolar": "Equprium Creation (E-Array T2, 80%, Bipolar)",
+    "formation_magic_hui_item_copper_hui_1_bipolar": "T-Cuprium Creation (T-Array T1, 20%, Bipolar)",
+    "formation_magic_heng_item_copper_enr_heng_1_bipolar": "Equprium Creation (E-Array T1, 40%, Bipolar)",
+    "formation_magic_heng_item_xiranite_enr_heng_1_bipolar": "Equiranite Creation (E-Array T1, 40%, Bipolar)",
+    "formation_magic_hui_item_copper_hui_2_bipolar": "T-Cuprium Creation (T-Array T2, 40%, Bipolar)",
+    "formation_magic_hui_item_copper_hui_3_bipolar": "T-Cuprium Creation (T-Array T3, 60%, Bipolar)",
+    "formation_magic_hui_item_copper_hui_4_bipolar": "T-Cuprium Creation (T-Array T4, 100%, Bipolar)",
+    "formation_magic_hui_item_xiranite_hui_3_bipolar": "Turbidarite Creation (T-Array T3, 60%, Bipolar)",
+    "formation_magic_ming_item_copper_ming_4_bipolar": "L-Cuprium Creation (L-Array T4, 100%, Bipolar)",
+    "formation_magic_ming_item_xiranite_ming_1_bipolar": "Luminarite Creation (L-Array T1, 20%, Bipolar)",
+    "formation_magic_ming_item_xiranite_ming_2_bipolar": "Luminarite Creation (L-Array T2, 40%, Bipolar)",
+    "formation_magic_ming_item_xiranite_ming_3_bipolar": "Luminarite Creation (L-Array T3, 60%, Bipolar)",
+    "formation_magic_ming_item_xiranite_ming_4_bipolar": "Luminarite Creation (L-Array T4, 100%, Bipolar)"
   },
   "rawMaterialSources": {
     "item_originium_ore": {

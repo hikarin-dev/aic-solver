@@ -276,27 +276,37 @@ writes the averages into the assets:
   only the Clean Lucidolite Gas reactor: 2 Turbid Lucidolite Gas at 50 %, i.e.
   1 per cycle. Turbid gas is also a forced disposal (Waste Treatment Unit).
 - **Array infusion.** The dump lists each `formation_<array>_<item>_<tier>` as
-  a deterministic 1 → 1 row on the Forge of Equilibrium. In game, a Forge of
-  Luminance (`magic_spawner_1`) burns Xiragen to project an array over a belt;
-  each item crossing it gets one roll at the tier's `transChance`
-  (`FactoryFormationTransTable`), and a failed item passes through unchanged.
-  Stacking N forges makes tier N; an E-Array is an L-Array stacked with a
-  T-Array, so tier N costs 2N forges. Those rows are rebuilt as recipes on the
-  Forge of Luminance where **one facility unit is one forge**:
+  a deterministic 1 → 1 row on the Forge of Equilibrium. In game, a forge burns
+  Xiragen to project 5×5 arrays onto the belts around it: the Forge of
+  Luminance (`magic_spawner_1`) has one projector, the Bipolar Forge
+  (`magic_spawner_2`) two (front and side), and both burn the same 6/min
+  (`FactoryFormationStakeTable`: `ranges`, `consumeRate`). An array's tier is
+  the number of same-type projections fully stacked on one area (max T4);
+  fully stacking an L-Array with a T-Array makes an E-Array (L+T is E T1; E T2
+  is taken to be 2L+2T, which the data does not spell out). Every
+  `FactoryConst.facFormationEffectInterval` (10 s) the array rolls every item
+  in its area at the tier's `transChance` (`FactoryFormationTransTable`). A
+  belt carries one item per tile, so a full area holds 25 items and makes at
+  most 25 × 6 = **150 rolls/min**, however the belts run through it; elevation
+  adds nothing. The rows are rebuilt as one recipe set per forge, where **one
+  facility unit is one forge**:
 
   ```text
   per forge, per minute:
-    in   belt_rate × chance / forges_per_array   of the source item
-    in   consumeRate (6) Xiragen                 (FactoryFormationStakeTable)
-    out  belt_rate × chance / forges_per_array   of the infused item
-  belt_rate = 60000 / FactoryGridBeltTable.msPerRound = 30 items/min
+    in   150 × chance / projections_per_array × projections_per_forge   source item
+    in   consumeRate (6) Xiragen
+    out  150 × chance / projections_per_array × projections_per_forge   infused item
+  projections_per_array = tier (2 × tier for an E-Array)
+  projections_per_forge = 1 (Forge of Luminance) or 2 (Bipolar)
   ```
 
-  Failures are assumed recycled (looped back or used elsewhere), so the recipe
-  nets `p → p` rather than `1 → p`. Assumptions not in the data: one array
-  covers one belt line, and Xiragen is charged on fractional load like the
-  transmuter catalyst, although a real forge needs its full minimum flow. The
-  Bipolar Forge (`magic_spawner_2`, two arrays per forge) is not modelled.
+  That is 30/min per projection at L/T T1–T3 and E T1–T2, and 37.5 at L/T T4,
+  so the LP prefers full T4 stacks and, with no facility limit, Bipolar forges
+  (twice the output for the same Xiragen). The Forge keeps the dump's recipe
+  ids; the Bipolar copies are appended as `<id>_bipolar`. Failures are assumed
+  recycled (looped back or used elsewhere), so the recipe nets `p → p` rather
+  than `1 → p`. Xiragen is charged on fractional load like the transmuter
+  catalyst, and a Bipolar's two poles may run different recipes.
 
 ### Time-share facilities (the repurposed `integerOnly` flag)
 
