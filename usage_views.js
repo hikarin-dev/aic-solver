@@ -1,0 +1,1797 @@
+/* ═══════════════════════════════════════════════════════════════
+   usage_views.js — Tree, Graph and Cost views of the
+   Resource & Facility Usage panel.
+
+   Loaded before endfield_calculator.js. Everything here is a
+   declaration; the data globals it reads (itemById, recipeById,
+   production, powerBatteries, rawLimits, roundUpFacilities, …) are
+   only touched at call time, by which point they all exist.
+
+   §1  View state and switching
+   §2  Flow model — item graph, sinks, per-sink attribution
+   §3  Shared helpers
+   §4  Panel chrome — view tabs, KPI strip, building chips
+   §5  Tree view
+   §6  Graph view — layout, viewport, minimap, inspector, PNG, fullscreen
+   §7  Cost view
+   §8  Dispatcher (renderUsagePanel)
+═══════════════════════════════════════════════════════════════ */
+
+
+/* ── §1  VIEW STATE ───────────────────────────────────────────── */
+
+const USAGE_VIEW_KEY = 'epc_usage_view';
+// The Summary tab carries the product table and the resource/building bars
+// (formerly their own "Bars" tab) side by side.
+const USAGE_VIEW_IDS = ['summary', 'tree', 'graph', 'cost'];
+const USAGE_VIEW_LABELS = { summary: 'Summary', tree: 'Tree', graph: 'Graph', cost: 'Cost' };
+
+// A UI preference, not part of the shared build, so it lives outside the
+// epc_v2 blob and the URL hash (which always wins on reload).
+let usageView = (() => {
+  try {
+    const v = localStorage.getItem(USAGE_VIEW_KEY);
+    return USAGE_VIEW_IDS.includes(v) ? v : 'summary';
+  } catch { return 'summary'; }
+})();
+
+// Income / outpost bill / net profit from the last renderSummaryTable, for
+// the stats bar that sits above every tab.
+let _lastSummaryTotals = null;
+
+function setUsageView(view) {
+  if (!USAGE_VIEW_IDS.includes(view) || view === usageView) return;
+  usageView = view;
+  try { localStorage.setItem(USAGE_VIEW_KEY, view); } catch {}
+  renderUsagePanel(_lastPlanAggregates, false);
+}
+
+
+/* ── §2  FLOW MODEL ───────────────────────────────────────────────
+
+   Items are the nodes. Each active recipe names one *main* output — the
+   first output something in the plan actually needs — and its inputs flow
+   into that main output. Every other output is a byproduct: it arrives free
+   and costs nothing upstream. Recipes with no outputs (water treatment,
+   vaporisers) feed a single "Waste disposal" sink.
+
+   Each unit leaving the plan goes to a sink: a product being sold, fuel in
+   a Thermal Bank, or surplus. usageUpstream() pushes a sink's demand back
+   through the producers in proportion to how much of each item they make,
+   so recipe loops converge rather than recurse forever.
+──────────────────────────────────────────────────────────────── */
+
+const USAGE_EPS = 1e-6;
+const SINK_POWER = '@power';
+const SINK_SURPLUS = '@surplus';
+const SINK_DISPOSAL = '@disposal';
+const PSEUDO_SELL = '@sell';
+const PSEUDO_IMPORT = '@import';
+const SINK_COLORS = ['#60a5fa', '#f97316', '#4ade80', '#c084fc', '#f472b6', '#2dd4bf', '#facc15', '#fb7185', '#a3e635', '#38bdf8', '#e879f9', '#fdba74'];
+const SINK_FIXED_COLORS = { [SINK_POWER]: '#fbbf24', [SINK_SURPLUS]: '#a1a1aa', [SINK_DISPOSAL]: '#78716c' };
+
+function buildUsageModel(plan) {
+  if (!plan?.scaledCounts?.size) return null;
+  const items = new Map();
+  const node = id => {
+    let n = items.get(id);
+    if (!n) {
+      n = {
+        id, gen: 0, mainGen: 0, byGen: 0, imported: 0, con: 0, supply: 0, out: 0,
+        raw: false, leaf: false, target: 0, sell: 0, power: 0, surplus: 0,
+        producers: [], consumers: [], byFrom: [],
+      };
+      items.set(id, n);
+    }
+    return n;
+  };
+
+  const recipes = [];
+  plan.scaledCounts.forEach((active, rid) => {
+    const recipe = _lastGraph?.recipeNodes?.get(rid) || recipeById[rid];
+    if (!recipe || !(active > 1e-9)) return;
+    const t = recipe.craftingTime || 1;
+    const ins = (recipe.inputs || []).map(x => ({ itemId: x.itemId, rate: calcRate(x.amount, t) * active }));
+    const drain = sustainDrainForRecipe(recipe);
+    if (drain) ins.push({ itemId: drain.itemId, rate: drain.ratePerMinute * active, catalyst: true });
+    const outs = (recipe.outputs || []).map(x => ({ itemId: x.itemId, rate: calcRate(x.amount, t) * active }));
+    const r = { rid, recipe, active, facilityId: recipe.facilityId, ins, outs, main: null };
+    recipes.push(r);
+    ins.forEach(x => { const n = node(x.itemId); n.con += x.rate; n.consumers.push({ r, rate: x.rate }); });
+    outs.forEach(x => { node(x.itemId).gen += x.rate; });
+  });
+
+  production.forEach(p => { if (p.rate > USAGE_EPS) node(p.id).target += p.rate; });
+  const batteryRate = {};
+  powerBatteries.forEach(b => {
+    const rate = Math.max(0, Number(b.rate) || 0);
+    if (rate > USAGE_EPS) { batteryRate[b.matId] = (batteryRate[b.matId] || 0) + rate; node(b.matId); }
+  });
+  const meta = plan.metastorageImport;
+  if (meta?.itemId && meta.ratePerMinute > 1e-9) {
+    const n = node(meta.itemId);
+    n.imported += meta.ratePerMinute;
+    n.gen += meta.ratePerMinute;
+  }
+
+  items.forEach(n => {
+    const rawUse = plan.rawUse?.[n.id] || 0;
+    n.raw = rawUse > 1e-9 || (forcedRawSet.has(n.id) && n.gen <= 1e-9);
+    n.supply = n.raw ? Math.max(rawUse, n.con) : n.gen;
+    n.leaf = n.raw || n.gen <= 1e-9;
+  });
+
+  const disposalRecipes = [];
+  recipes.forEach(r => {
+    if (!r.outs.length) { r.main = SINK_DISPOSAL; disposalRecipes.push(r); return; }
+    const needed = r.outs.find(o => {
+      const n = items.get(o.itemId);
+      return !n.raw && (n.con > 1e-9 || n.target > 1e-9 || batteryRate[o.itemId]);
+    });
+    r.main = (needed || r.outs[0]).itemId;
+    r.outs.forEach(o => {
+      const n = items.get(o.itemId);
+      if (o.itemId === r.main) { n.mainGen += o.rate; n.producers.push({ r, rate: o.rate }); }
+      else { n.byGen += o.rate; n.byFrom.push({ r, from: r.main, rate: o.rate }); }
+    });
+  });
+
+  items.forEach(n => {
+    let left = Math.max(0, n.supply - n.con);
+    const bat = batteryRate[n.id] || 0;
+    n.power = Math.min(bat, left); left -= n.power;
+    n.sell = Math.min(Math.max(0, n.target - bat), left); left -= n.sell;
+    n.surplus = left > 1e-3 ? left : 0;
+    n.out = n.raw ? n.supply : Math.max(n.gen, n.con + n.power + n.sell + n.surplus);
+  });
+
+  // Edges between items, keyed from>to.
+  const edges = new Map();
+  const addEdge = (from, to, rate, kind) => {
+    if (from === to || !(rate > USAGE_EPS)) return;
+    const key = `${from}>${to}`;
+    const e = edges.get(key);
+    if (e) { e.rate += rate; if (kind === 'input') e.kind = 'input'; }
+    else edges.set(key, { key, from, to, rate, kind });
+  };
+  recipes.forEach(r => {
+    r.ins.forEach(x => addEdge(x.itemId, r.main, x.rate, r.main === SINK_DISPOSAL ? 'disposal' : x.catalyst ? 'catalyst' : 'input'));
+    r.outs.forEach(o => {
+      if (o.itemId !== r.main && !items.get(o.itemId).raw) addEdge(r.main, o.itemId, o.rate, 'byproduct');
+    });
+  });
+  items.forEach(n => { if (n.power > USAGE_EPS) addEdge(n.id, SINK_POWER, n.power, 'power'); });
+
+  // Sinks, in production-list order so colours follow the side pane.
+  const sinks = [];
+  const seen = new Set();
+  production.forEach(p => {
+    const n = items.get(p.id);
+    if (!n || !(n.sell > USAGE_EPS) || seen.has(p.id)) return;
+    seen.add(p.id);
+    sinks.push({ id: p.id, kind: 'product', rate: n.sell, demands: [[p.id, n.sell]], recipes: [] });
+  });
+  const sumOf = key => [...items.values()].filter(n => n[key] > USAGE_EPS);
+  const powerItems = sumOf('power');
+  if (powerItems.length) sinks.push({
+    id: SINK_POWER, kind: 'power', rate: powerItems.reduce((s, n) => s + n.power, 0),
+    demands: powerItems.map(n => [n.id, n.power]), recipes: [],
+  });
+  const surplusItems = sumOf('surplus');
+  if (surplusItems.length) sinks.push({
+    id: SINK_SURPLUS, kind: 'surplus', rate: surplusItems.reduce((s, n) => s + n.surplus, 0),
+    demands: surplusItems.map(n => [n.id, n.surplus]), recipes: [],
+  });
+  if (disposalRecipes.length) sinks.push({
+    id: SINK_DISPOSAL, kind: 'disposal', rate: 0, demands: [], recipes: disposalRecipes.map(r => [r, 1]),
+  });
+  sinks.forEach((s, i) => { s.color = SINK_FIXED_COLORS[s.id] || SINK_COLORS[i % SINK_COLORS.length]; });
+
+  const model = { plan, items, recipes, edges, sinks, disposalRecipes, batteryRate };
+  model.sinkById = new Map(sinks.map(s => [s.id, s]));
+  model.attr = new Map(sinks.map(s => [s.id, usageUpstream(model, s.demands, s.recipes)]));
+  return model;
+}
+
+// Push `demands` ([itemId, rate]) and whole-recipe fractions back to raw
+// materials. Returns total demand per item and the fraction of each recipe's
+// activity the demand accounts for.
+function usageUpstream(model, demands, recipeFracs = []) {
+  const total = new Map();
+  const recFrac = new Map();
+  const pending = new Map();
+  const queue = [];
+  const push = (id, v) => {
+    if (!(v > 1e-12)) return;
+    const had = pending.get(id) || 0;
+    pending.set(id, had + v);
+    if (!had) queue.push(id);
+  };
+  const pushRecipe = (r, frac) => {
+    recFrac.set(r, (recFrac.get(r) || 0) + frac);
+    r.ins.forEach(x => push(x.itemId, x.rate * frac));
+  };
+  demands.forEach(([id, v]) => push(id, v));
+  recipeFracs.forEach(([r, f]) => pushRecipe(r, f));
+  // A pure recycling loop has gain 1 and never drains; the step cap bounds it.
+  let steps = 0;
+  while (queue.length && steps++ < 200000) {
+    const id = queue.shift();
+    const p = pending.get(id) || 0;
+    pending.delete(id);
+    total.set(id, (total.get(id) || 0) + p);
+    const n = model.items.get(id);
+    if (!n || n.leaf || !(n.gen > 1e-12)) continue;
+    const f = p / n.gen;
+    if (!(f > 1e-12)) continue;
+    n.producers.forEach(({ r }) => pushRecipe(r, f));
+  }
+  return { total, recFrac };
+}
+
+// Share of an item's whole outflow that ends up in each sink.
+function usageSinkShares(model, itemId) {
+  const n = model.items.get(itemId);
+  const denom = n?.out || 0;
+  if (!(denom > 1e-9)) return [];
+  return model.sinks
+    .map(s => ({ sink: s, share: Math.min(1, (model.attr.get(s.id).total.get(itemId) || 0) / denom) }))
+    .filter(x => x.share > 1e-4);
+}
+
+// Raw materials pulled by `rate` of `itemId`, largest first.
+function usageRawCost(model, itemId, rate) {
+  const { total } = usageUpstream(model, [[itemId, rate]]);
+  return [...total.entries()]
+    .filter(([id, v]) => id !== itemId && model.items.get(id)?.raw && v > 1e-6)
+    .sort((a, b) => b[1] - a[1]);
+}
+
+// Facility counts behind a recipe-fraction map plus raw pickups, keyed by facility.
+function usageFacilitiesFor(model, attribution) {
+  const out = new Map();
+  const add = (fid, v) => { if (fid && v > 1e-9) out.set(fid, (out.get(fid) || 0) + v); };
+  attribution.recFrac.forEach((f, r) => add(r.facilityId, f * r.active));
+  attribution.total.forEach((v, id) => {
+    const n = model.items.get(id);
+    if (!n?.raw) return;
+    const src = rawMaterialSourcesDB[id];
+    if (src?.ratePerMinute > 0) add(src.facilityId, v / src.ratePerMinute);
+  });
+  return out;
+}
+
+
+/* ── §3  SHARED HELPERS ───────────────────────────────────────── */
+
+// Numbers drop zero decimals: 600.0 → "600", 2.50 → "2.5".
+const uvTrimZeros = s => s.includes('.') ? s.replace(/\.?0+$/, '') : s;
+function uvRate(v) {
+  if (!(Math.abs(v) > 1e-9)) return '0';
+  const a = Math.abs(v);
+  if (a >= 1000) return Math.round(v).toLocaleString('en');
+  if (a >= 10) return uvTrimZeros(v.toFixed(1));
+  return uvTrimZeros(v.toFixed(2));
+}
+// Power in watts, with thousands separators and at most one decimal.
+function uvPower(v, signed = false) {
+  const s = (Math.round(v * 10) / 10).toLocaleString('en', { maximumFractionDigits: 1 });
+  return `${signed && v >= 0 ? '+' : ''}${s} W`;
+}
+function uvPct(share) {
+  return share > 0 && share < 0.01 ? '&lt;1%' : `${(share * 100).toFixed(0)}%`;
+}
+function uvCount(v) {
+  if (!(v > 1e-9)) return '—';
+  if (roundUpFacilities) return String(Math.ceil(v - 1e-9));
+  return v >= 100 ? v.toFixed(0) : uvTrimZeros(v >= 10 ? v.toFixed(1) : v.toFixed(2));
+}
+
+function uvNodeInfo(model, id) {
+  if (id === SINK_POWER) return { name: 'Thermal Banks', facIcon: facilityTypeById.power_station_1?.iconFile || 'power_station_1.webp' };
+  if (id === SINK_SURPLUS) return { name: 'Surplus' };
+  if (id === PSEUDO_SELL) return { name: 'Sold as product' };
+  if (id === PSEUDO_IMPORT) return { name: 'Metastorage import' };
+  if (id === SINK_DISPOSAL) {
+    const fid = model?.disposalRecipes[0]?.facilityId;
+    return { name: 'Waste disposal', facIcon: fid ? facilityTypeById[fid]?.iconFile : null };
+  }
+  const item = itemById[id];
+  const n = model?.items.get(id);
+  return {
+    name: n?.raw ? rawMaterialDisplayName(item || id) : (item?.name || id),
+    iconFile: item?.iconFile, fillIcon: item?.fillIcon, item,
+  };
+}
+function uvIconHTML(model, id, cls = 'uv-ico') {
+  const info = uvNodeInfo(model, id);
+  if (info.item) return itemIconHTML(info.item, cls);
+  if (info.facIcon) return `<img src="assets/icons/facilities/${info.facIcon}" class="${cls}" alt="">`;
+  return `<span class="${cls} uv-ico-blank"></span>`;
+}
+function uvFacIconHTML(fid, cls = 'uv-ico-s') {
+  const file = facilityTypeById[fid]?.iconFile || `${fid}.webp`;
+  return `<img src="assets/icons/facilities/${file}" class="${cls}" alt="" onerror="this.style.visibility='hidden'">`;
+}
+function uvSinkName(model, sink) { return uvNodeInfo(model, sink.id).name; }
+
+function uvRawCap(itemId) {
+  const rl = rawLimits.find(r => r.matId === itemId);
+  return rl && rl.cap != null && rl.cap !== '' ? Number(rl.cap) : null;
+}
+function uvCapMeter(itemId, used) {
+  const cap = uvRawCap(itemId);
+  if (cap == null || !(cap > 0)) return '';
+  const r = used / cap;
+  const cls = r > 1 + 1e-6 ? 'over' : r >= 0.98 ? 'full' : r >= 0.85 ? 'near' : '';
+  return `<span class="uv-cap ${cls}"><span class="uv-cap-bar"><i style="width:${Math.min(100, r * 100).toFixed(1)}%"></i></span><span class="uv-num">${uvRate(used)}/${cap}</span></span>`;
+}
+// Facilities making an item, as [fid, count] for `frac` of its production.
+function uvProducerFacilities(n, frac = 1) {
+  const m = new Map();
+  n.producers.forEach(({ r }) => m.set(r.facilityId, (m.get(r.facilityId) || 0) + r.active * frac));
+  return [...m.entries()].sort((a, b) => b[1] - a[1]);
+}
+function uvRawPickup(n, rate) {
+  const src = rawMaterialSourcesDB[n.id];
+  return src?.ratePerMinute > 0 ? [[src.facilityId, rate / src.ratePerMinute]] : [];
+}
+function uvFacCell(list, dim = false) {
+  if (!list.length) return '<span class="uv-muted">—</span>';
+  const [fid, c] = list[0];
+  const more = list.length > 1 ? `<span class="uv-muted">+${list.length - 1}</span>` : '';
+  // The cell shows an icon and one count: name the building(s), and give the
+  // other buildings' counts, which are not on screen.
+  const title = list.length > 1
+    ? list.map(([f, v]) => `${facilityTypeById[f]?.name || f} ×${uvCount(v)}`).join(', ')
+    : facilityTypeById[fid]?.name || fid;
+  return `<span class="uv-fac${dim ? ' dim' : ''}" aria-label="${_esc(title)}">${uvFacIconHTML(fid)}<span class="uv-num">×${uvCount(c)}</span>${more}</span>`;
+}
+
+
+/* ── §4  PANEL CHROME ─────────────────────────────────────────── */
+
+function renderUsageToolbar() {
+  const el = document.getElementById('usage-toolbar');
+  if (!el) return;
+  if (!el.dataset.built) {
+    el.dataset.built = '1';
+    el.innerHTML = `
+      <div class="tabs uv-tabs" role="tablist" aria-label="Usage view">
+        ${USAGE_VIEW_IDS.map(v => `<button type="button" class="tab" role="tab" data-usage-view="${v}" onclick="setUsageView('${v}')">${USAGE_VIEW_LABELS[v]}</button>`).join('')}
+      </div>`;
+    const round = document.getElementById('usage-round');
+    if (round) round.innerHTML = `
+      <label class="usage-header-toggle uv-round">
+        <span>Round up facilities</span>
+        <span class="tog-wrap">
+          <input type="checkbox" class="tog-cb" id="round-facilities-toggle"
+            onchange="roundUpFacilities=this.checked;saveState();computeSummary()">
+          <span class="tog-track"></span>
+        </span>
+      </label>`;
+  }
+  el.querySelectorAll('[data-usage-view]').forEach(b => {
+    const on = b.dataset.usageView === usageView;
+    b.classList.toggle('active', on);
+    b.setAttribute('aria-selected', String(on));
+  });
+  const tog = document.getElementById('round-facilities-toggle');
+  if (tog) tog.checked = roundUpFacilities;
+}
+
+// One thin row above every tab: money on the left, buildings and power on
+// the right. Built once, then only its numbers change, so a slider drag
+// never rebuilds it.
+function renderUsageKpis(plan) {
+  const el = document.getElementById('usage-kpis');
+  if (!el) return;
+  const count = v => roundUpFacilities ? String(Math.ceil(Math.max(0, v) - 1e-9)) : uvTrimZeros((Math.max(0, v) || 0).toFixed(2));
+  const signed = v => `${v >= 0 ? '+' : ''}${fmt(v)}`;
+  const t = _lastSummaryTotals;
+  const stats = [
+    ['income', 'Income / hr', t ? fmt(t.income) : '—', t && t.income > 0 ? 'td-pos' : ''],
+    ['bill', 'Outpost bill', t ? `−${fmt(t.bill)}` : '—', t ? 'td-neg' : ''],
+    ['net', 'Net profit', t ? signed(t.net) : '—', t ? (t.net >= 0 ? 'td-pos' : 'td-neg') : ''],
+    ['facilities', 'Facilities', plan ? count(plan.totalFacilities) : '—', ''],
+    ['draw', 'Power draw', plan ? uvPower(plan.totalPowerConsumption) : '—', ''],
+    ['generated', 'Power generated', plan ? uvPower(plan.totalPowerGeneration) : '—', ''],
+    ['balance', 'Power balance', plan ? uvPower(plan.netPower, true) : '—', plan ? (plan.netPower >= 0 ? 'td-pos' : 'td-neg') : ''],
+  ];
+  if (!el.dataset.built) {
+    el.dataset.built = '1';
+    el.innerHTML = stats.map(([key, label], i) =>
+      `${i === 3 ? '<span class="ws-stat-sep" aria-hidden="true"></span>' : ''}<div class="ws-stat" data-usage-kpi="${key}"><span>${label}</span><strong class="uv-num"></strong></div>`).join('');
+  }
+  stats.forEach(([key, , value, cls]) => {
+    const strong = el.querySelector(`[data-usage-kpi="${key}"] strong`);
+    if (!strong) return;
+    strong.textContent = value;
+    strong.className = `uv-num ${cls}`;
+  });
+}
+
+
+
+/* ── §5  TREE VIEW ────────────────────────────────────────────── */
+
+const _uvTree = { mode: 'products', open: new Set(), seeded: new Set(), hoverKey: null, model: null };
+const UV_TREE_ROW_LIMIT = 2500;
+const UV_CARET = '<svg viewBox="0 0 10 10" aria-hidden="true"><path d="M3 1.5 7 5 3 8.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+
+function uvTreeRoots(model) {
+  if (_uvTree.mode === 'products') {
+    return model.sinks.map(s => ({ id: s.id, q: s.rate, key: s.id, kind: s.kind === 'product' ? 'item' : s.kind }));
+  }
+  return [...model.items.values()]
+    .filter(n => n.raw && n.supply > USAGE_EPS)
+    .sort((a, b) => rawOrderIndex(a.id) - rawOrderIndex(b.id) || b.supply - a.supply)
+    .map(n => ({ id: n.id, eq: n.supply, unit: n.id, key: n.id, kind: 'item' }));
+}
+
+// Children of a tree node. Products mode: what the branch is made from, at
+// the rate this branch needs. Raw mode: where the branch's flow goes, in
+// units of the raw material at the top.
+function uvTreeChildren(model, node, path) {
+  const out = [];
+  const child = (id, extra) => {
+    const loop = path.has(id);
+    out.push({ id, key: `${node.key}>${id}`, kind: 'item', loop, ...extra });
+  };
+  if (_uvTree.mode === 'products') {
+    if (node.kind === 'power' || node.kind === 'surplus') {
+      const key = node.kind === 'power' ? 'power' : 'surplus';
+      [...model.items.values()].filter(n => n[key] > USAGE_EPS).sort((a, b) => b[key] - a[key])
+        .forEach(n => child(n.id, { q: n[key] }));
+      return out;
+    }
+    if (node.kind === 'disposal') {
+      const acc = new Map();
+      model.disposalRecipes.forEach(r => r.ins.forEach(x => acc.set(x.itemId, (acc.get(x.itemId) || 0) + x.rate)));
+      [...acc.entries()].sort((a, b) => b[1] - a[1]).forEach(([id, q]) => child(id, { q }));
+      return out;
+    }
+    const n = model.items.get(node.id);
+    if (!n || n.leaf || node.loop || node.kind !== 'item' || !(n.gen > 1e-12)) return out;
+    const frac = node.q / n.gen;
+    const acc = new Map();
+    n.producers.forEach(({ r }) => r.ins.forEach(x => {
+      const e = acc.get(x.itemId) || { q: 0, catalyst: false };
+      e.q += x.rate * frac;
+      e.catalyst = e.catalyst || !!x.catalyst;
+      acc.set(x.itemId, e);
+    }));
+    [...acc.entries()].sort((a, b) => b[1].q - a[1].q).forEach(([id, e]) => child(id, { q: e.q, catalyst: e.catalyst }));
+    n.byFrom.forEach(b => out.push({ id: b.from, key: `${node.key}>~${b.from}`, kind: 'byproduct', q: b.rate * frac, of: node.id }));
+    if (n.imported > USAGE_EPS) out.push({ id: PSEUDO_IMPORT, key: `${node.key}>${PSEUDO_IMPORT}`, kind: 'import', q: n.imported * frac });
+    return out;
+  }
+
+  // Raw mode.
+  const n = model.items.get(node.id);
+  if (!n || node.loop || node.kind !== 'item') return out;
+  const denom = n.out || n.supply;
+  if (!(denom > 1e-12)) return out;
+  const acc = new Map();
+  n.consumers.forEach(({ r, rate }) => acc.set(r.main, (acc.get(r.main) || 0) + node.eq * rate / denom));
+  [...acc.entries()].sort((a, b) => b[1] - a[1]).forEach(([id, eq]) => {
+    if (id === SINK_DISPOSAL) out.push({ id, key: `${node.key}>${id}`, kind: 'disposal-leaf', eq, unit: node.unit });
+    else child(id, { eq, unit: node.unit });
+  });
+  const leaf = (id, v, kind) => { if (v > USAGE_EPS) out.push({ id, key: `${node.key}>${id}`, kind, eq: node.eq * v / denom, unit: node.unit }); };
+  leaf(PSEUDO_SELL, n.sell, 'sell');
+  leaf(SINK_POWER, n.power, 'power-leaf');
+  leaf(SINK_SURPLUS, n.surplus, 'surplus-leaf');
+  return out;
+}
+
+function uvTreeHasKids(model, node) {
+  if (node.loop) return false;
+  if (_uvTree.mode === 'products') {
+    if (node.kind !== 'item') return ['power', 'surplus', 'disposal'].includes(node.kind);
+    const n = model.items.get(node.id);
+    return !!n && !n.leaf;
+  }
+  if (node.kind !== 'item') return false;
+  const n = model.items.get(node.id);
+  return !!n && (n.consumers.length > 0 || n.sell > USAGE_EPS || n.power > USAGE_EPS || n.surplus > USAGE_EPS);
+}
+
+function uvTreeRows(model) {
+  const rows = [];
+  const mode = _uvTree.mode;
+  if (!_uvTree.seeded.has(mode)) {
+    _uvTree.seeded.add(mode);
+    const seed = (node, depth, path) => {
+      if (depth >= 2 || !uvTreeHasKids(model, node)) return;
+      _uvTree.open.add(`${mode}:${node.key}`);
+      const next = new Set(path).add(node.id);
+      uvTreeChildren(model, node, next).forEach(c => seed(c, depth + 1, next));
+    };
+    uvTreeRoots(model).forEach(r => seed(r, 0, new Set()));
+  }
+  let truncated = false;
+  const walk = (node, depth, path) => {
+    if (rows.length >= UV_TREE_ROW_LIMIT) { truncated = true; return; }
+    const hasKids = uvTreeHasKids(model, node);
+    const open = hasKids && _uvTree.open.has(`${mode}:${node.key}`);
+    rows.push({ node, depth, hasKids, open, path });
+    if (!open) return;
+    const next = new Set(path).add(node.id);
+    uvTreeChildren(model, node, next).forEach(c => walk(c, depth + 1, next));
+  };
+  uvTreeRoots(model).forEach(r => walk(r, 0, new Set()));
+  return { rows, truncated };
+}
+
+function uvTreeRowHTML(model, { node, depth, hasKids, open, path }) {
+  const info = uvNodeInfo(model, node.id);
+  const n = model.items.get(node.id);
+  const guides = '<span class="uv-guide"></span>'.repeat(depth);
+  const sink = model.sinkById.get(node.id);
+  let tags = '';
+  if (depth === 0 && sink) tags += `<span class="uv-tag" style="--c:${sink.color}">${sink.kind === 'product' ? 'product' : sink.kind}</span>`;
+  if (n?.raw) tags += '<span class="uv-tag raw">raw</span>';
+  if (node.kind === 'byproduct') tags += '<span class="uv-tag by">byproduct</span>';
+  if (node.catalyst) tags += '<span class="uv-tag by" title="Consumed by a Transmuter as catalyst">catalyst</span>';
+  if (node.loop) tags += '<span class="uv-tag loop" title="This item is already further up the branch — a recipe loop">loop</span>';
+  const shares = n ? usageSinkShares(model, node.id) : [];
+  if (shares.length > 1 && depth > 0) tags += `<span class="uv-tag shared">shared ×${shares.length}</span>`;
+
+  let rateHtml, facHtml, barW = 0, barTip = '', chips = '';
+  if (_uvTree.mode === 'products') {
+    rateHtml = `<span class="uv-num">${uvRate(node.q)}</span><span class="uv-unit">/min</span>`;
+    if (node.kind === 'byproduct') facHtml = '<span class="uv-muted">free</span>';
+    else if (node.kind === 'import') facHtml = '<span class="uv-muted">imported</span>';
+    else if (node.kind === 'power') facHtml = uvFacCell([['power_station_1', model.plan.facilityEffective.get('power_station_1') || 0]]);
+    else if (node.kind === 'disposal') facHtml = uvFacCell(model.disposalRecipes.map(r => [r.facilityId, r.active]));
+    else if (n?.raw) facHtml = uvFacCell(uvRawPickup(n, node.q));
+    else if (n && !n.leaf) facHtml = uvFacCell(uvProducerFacilities(n, node.q / n.gen));
+    else facHtml = '<span class="uv-muted">—</span>';
+    if (depth === 0) { barW = 100; barTip = 'Leaves the plan here'; }
+    else if (n && n.out > 1e-9 && node.kind === 'item') {
+      barW = node.q / n.out * 100;
+      barTip = `This branch takes ${barW.toFixed(0)}% of all ${info.name} (${uvRate(n.out)}/min)`;
+    }
+    // Every row with ingredients: the raw materials this branch draws.
+    if (hasKids && node.kind === 'item') {
+      chips = usageRawCost(model, node.id, node.q).slice(0, 5)
+        .map(([id, v]) => `<span>${uvIconHTML(model, id, 'uv-ico-s')}<span class="uv-num">${uvRate(v)}</span></span>`).join('');
+    }
+  } else {
+    const unit = model.items.get(node.unit);
+    rateHtml = `<span class="uv-num">${uvRate(node.eq)}</span>${depth === 0 ? '<span class="uv-unit">/min</span>' : ''}`;
+    if (depth === 0) facHtml = uvCapMeter(node.id, n.supply) || uvFacCell(uvRawPickup(n, n.supply));
+    else if (n && !n.leaf) facHtml = uvFacCell(uvProducerFacilities(n), true);
+    else facHtml = '<span class="uv-muted">—</span>';
+    barW = unit?.supply > 0 ? node.eq / unit.supply * 100 : 0;
+    barTip = depth === 0 ? 'Raw material' : `Carries ${uvRate(node.eq)}/min of ${uvNodeInfo(model, node.unit).name} (${barW.toFixed(0)}%)`;
+    // Every row: the outputs this branch ends up in.
+    if (n) {
+      const reach = model.sinks.filter(s => (model.attr.get(s.id).total.get(node.id) || 0) > 1e-6);
+      chips = reach.map(s => `<span><span class="uv-dot" style="background:${s.color}"></span>${uvIconHTML(model, s.id, 'uv-ico-s')}</span>`).join('');
+    }
+  }
+  const label = node.kind === 'byproduct' ? `from ${info.name}` : info.name;
+  return `<div class="uv-trow${depth === 0 ? ' root' : ''}" data-key="${_esc(node.key)}" data-id="${_esc(node.id)}" data-fac="${n ? _esc((n.producers[0]?.r.facilityId) || (rawMaterialSourcesDB[n.id]?.facilityId) || '') : ''}" data-facs="${n ? _esc(n.producers.map(p => p.r.facilityId).join(' ')) : ''}">
+    <span class="uv-nm">${guides}<button type="button" class="uv-caret${hasKids ? '' : ' leaf'}" aria-expanded="${open}" ${hasKids ? '' : 'tabindex="-1"'} aria-label="${open ? 'Collapse' : 'Expand'} ${_esc(info.name)}">${UV_CARET}</button>${uvIconHTML(model, node.id)}<span class="uv-label">${_esc(label)}</span>${tags}</span>
+    <span class="uv-rate">${rateHtml}</span>
+    <span class="uv-faccol">${facHtml}</span>
+    <span class="uv-share" title="${_esc(barTip)}"><i style="width:${Math.min(100, barW).toFixed(1)}%"></i></span>
+    <span class="uv-rawchips">${chips}</span>
+  </div>`;
+}
+
+function renderUsageTree(host, model, incremental) {
+  _uvTree.model = model;
+  let wrap = host.querySelector('.uv-tree-wrap');
+  const prevScroll = wrap?.querySelector('.uv-tree')?.scrollTop || 0;
+  if (!wrap) {
+    host.innerHTML = '<div class="uv-tree-wrap"></div>';
+    wrap = host.firstChild;
+  }
+  const mode = _uvTree.mode;
+  const { rows, truncated } = uvTreeRows(model);
+  const head = mode === 'products'
+    ? '<div class="uv-trow head"><span>Output → ingredients → raw</span><span class="uv-rate">Rate</span><span>Facility</span><span title="Share of the item\'s total that this branch takes">Share</span><span>Draws from raw (/min)</span></div>'
+    : '<div class="uv-trow head"><span>Raw material → what it becomes</span><span class="uv-rate">Raw/min</span><span>Cap · facility</span><span title="Share of the raw material carried by this branch">Share</span><span>Ends up in</span></div>';
+  wrap.innerHTML = `
+    <div class="uv-viewbar">
+      <span class="uv-seg" role="group" aria-label="Tree direction">
+        <button type="button" data-tree-mode="products" aria-pressed="${mode === 'products'}">From products</button>
+        <button type="button" data-tree-mode="raw" aria-pressed="${mode === 'raw'}">From raw materials</button>
+      </span>
+      <button type="button" class="uv-link" data-tree-act="expand">Expand all</button>
+      <button type="button" class="uv-link" data-tree-act="collapse">Collapse all</button>
+    </div>
+    <div class="uv-tree-body">
+      <div class="uv-tree" tabindex="-1">${head}${rows.map(r => uvTreeRowHTML(model, r)).join('')}${truncated ? `<div class="uv-trunc">Showing the first ${UV_TREE_ROW_LIMIT} rows. Collapse a branch to see the rest.</div>` : ''}</div>
+      <aside class="uv-focusbar" aria-label="Row details"></aside>
+    </div>`;
+  const tree = wrap.querySelector('.uv-tree');
+  tree.scrollTop = prevScroll;
+  uvBindTree(wrap, model);
+  uvTreeFocus(_uvTree.hoverKey);
+}
+
+function uvBindTree(wrap, model) {
+  const rerender = () => renderUsageTree(wrap.parentElement, _uvTree.model, false);
+  wrap.querySelectorAll('[data-tree-mode]').forEach(b => b.addEventListener('click', () => {
+    _uvTree.mode = b.dataset.treeMode; _uvTree.hoverKey = null;
+    wrap.querySelector('.uv-tree').scrollTop = 0;
+    rerender();
+  }));
+  wrap.querySelector('[data-tree-act="expand"]').addEventListener('click', () => {
+    const mode = _uvTree.mode;
+    let budget = UV_TREE_ROW_LIMIT;
+    const walk = (node, path) => {
+      if (budget-- <= 0 || !uvTreeHasKids(model, node)) return;
+      _uvTree.open.add(`${mode}:${node.key}`);
+      const next = new Set(path).add(node.id);
+      uvTreeChildren(model, node, next).forEach(c => walk(c, next));
+    };
+    uvTreeRoots(model).forEach(r => walk(r, new Set()));
+    rerender();
+  });
+  wrap.querySelector('[data-tree-act="collapse"]').addEventListener('click', () => {
+    [..._uvTree.open].filter(k => k.startsWith(`${_uvTree.mode}:`)).forEach(k => _uvTree.open.delete(k));
+    rerender();
+  });
+  const tree = wrap.querySelector('.uv-tree');
+  tree.addEventListener('click', e => {
+    const btn = e.target.closest('.uv-caret');
+    if (!btn || btn.classList.contains('leaf')) return;
+    const key = `${_uvTree.mode}:${btn.closest('.uv-trow').dataset.key}`;
+    if (_uvTree.open.has(key)) _uvTree.open.delete(key); else _uvTree.open.add(key);
+    rerender();
+    wrap.querySelector(`.uv-trow[data-key="${CSS.escape(btn.closest('.uv-trow').dataset.key)}"] .uv-caret`)?.focus();
+  });
+  tree.addEventListener('mouseover', e => {
+    const row = e.target.closest('.uv-trow:not(.head)');
+    if (row && row.dataset.key !== _uvTree.hoverKey) uvTreeFocus(row.dataset.key);
+  });
+  tree.addEventListener('mouseleave', () => uvTreeFocus(null));
+  tree.addEventListener('focusin', e => {
+    const row = e.target.closest('.uv-trow:not(.head)');
+    if (row) uvTreeFocus(row.dataset.key);
+  });
+}
+
+// Light up the rows made by one building type (hover on the details list).
+function uvTreeFacFocus(fid) {
+  const tree = document.querySelector('#usage-view .uv-tree');
+  if (!tree) return;
+  tree.classList.toggle('focusing', !!fid);
+  tree.querySelectorAll('.uv-trow:not(.head)').forEach(r =>
+    r.classList.toggle('is-fac', !!fid && (` ${r.dataset.facs} `.includes(` ${fid} `) || r.dataset.fac === fid)));
+}
+
+function uvTreeFocus(key) {
+  _uvTree.hoverKey = key;
+  const model = _uvTree.model;
+  const wrap = document.querySelector('#usage-view .uv-tree-wrap');
+  if (!wrap || !model) return;
+  const tree = wrap.querySelector('.uv-tree');
+  const bar = wrap.querySelector('.uv-focusbar');
+  const rows = tree.querySelectorAll('.uv-trow:not(.head)');
+  rows.forEach(r => r.classList.remove('is-hover', 'is-path', 'is-same', 'is-sub', 'is-fac'));
+  if (!key || !tree.querySelector(`.uv-trow[data-key="${CSS.escape(key)}"]`)) {
+    tree.classList.remove('focusing');
+    // Idle: how to read the tree, then the building list (hover to find).
+    const buildings = [...model.plan.facilityEffective.entries()]
+      .filter(([, v]) => v > 1e-9).sort((a, b) => b[1] - a[1]);
+    bar.innerHTML = `<p class="uv-muted uv-fb-hint">Hover a row to trace it. A purple edge marks the same item in other branches. ${_uvTree.mode === 'products'
+      ? 'The share bar is how much of that item the branch takes.'
+      : 'Numbers are in units of the raw material at the top of each branch.'}</p>
+      ${buildings.length ? `<div class="ug-sec"><h4>Buildings · hover to find</h4>${buildings.map(([fid, v]) =>
+        `<div class="ug-line ug-legend" data-fac="${_esc(fid)}">${uvFacIconHTML(fid)}<span class="ug-lname">${_esc(facilityTypeById[fid]?.name || fid)}</span><span class="uv-num">×${uvCount(v)}</span></div>`).join('')}</div>` : ''}`;
+    bar.querySelectorAll('[data-fac]').forEach(row => {
+      row.addEventListener('mouseenter', () => uvTreeFacFocus(row.dataset.fac));
+      row.addEventListener('mouseleave', () => uvTreeFacFocus(null));
+    });
+    return;
+  }
+  const parts = key.split('>');
+  const id = parts[parts.length - 1].replace(/^~/, '');
+  const prefixes = new Set(parts.map((_, i) => parts.slice(0, i + 1).join('>')));
+  let same = 0;
+  rows.forEach(r => {
+    const k = r.dataset.key;
+    if (k === key) r.classList.add('is-hover');
+    else if (prefixes.has(k)) r.classList.add('is-path');
+    else if (k.startsWith(`${key}>`)) r.classList.add('is-sub');
+    else if (r.dataset.id === id) { r.classList.add('is-same'); same++; }
+  });
+  tree.classList.add('focusing');
+
+  const chainIds = parts.map(p => p.replace(/^~/, ''));
+  const chain = _uvTree.mode === 'products' ? chainIds.slice().reverse() : chainIds;
+  const crumbs = chain.map(cid => `<span class="uv-crumb${cid === id ? ' me' : ''}">${uvIconHTML(model, cid, 'uv-ico-s')}${_esc(uvNodeInfo(model, cid).name)}</span>`)
+    .join('<span class="uv-arr">→</span>');
+  // The hovered item in full (same content as the graph's details), under
+  // its path through the tree.
+  const edges = [...model.edges.values()];
+  const detail = model.items.get(id)
+    ? uvItemDetailHTML(model, id, edges.filter(e => e.to === id), edges.filter(e => e.from === id),
+      same ? `<div class="uv-muted">Also in ${same} other branch${same > 1 ? 'es' : ''} (purple).</div>` : '')
+    : '';
+  bar.innerHTML = `<div class="ug-sec"><h4>Path</h4><div class="uv-crumbs">${crumbs}</div></div>${detail}`;
+}
+
+
+/* ── §6  GRAPH VIEW ───────────────────────────────────────────────
+
+   A layered left-to-right flow: raw materials in the first column, outputs
+   in the last. Loops are drawn as back edges and ignored for layering.
+   The world is drawn once in SVG user units; the viewport is a single
+   translate/scale on one <g>, so zooming never re-renders nodes.
+──────────────────────────────────────────────────────────────── */
+
+// Icon tiles as in the mockup: the item's icon in a square, its rate and
+// building count underneath. Names live in the tooltip and Details panel.
+// rowGap leaves room for those two text lines under each tile.
+const UG = {
+  cardW: 40, cardH: 40, colGap: 100, rowGap: 36, pad: 60,
+  minK: 0.02, maxK: 4,
+  colors: {
+    bg: '#09090b', card: '#121215', cardBorder: '#3f3f46', text: '#fafafa', text2: '#a1a1aa',
+    text3: '#71717a', edge: '#52525b', accent: '#dfd114', warn: '#fbbf24', danger: '#f87171', pos: '#4ade80',
+  },
+  font: "'Space Grotesk', 'Segoe UI', Roboto, sans-serif",
+  mono: "ui-monospace, 'Cascadia Code', 'Fira Mono', Menlo, monospace",
+};
+const _ug = {
+  model: null, layout: null, structure: '', view: { k: 1, x: 0, y: 0 },
+  // Details start open only where there is width to spare for them.
+  hover: null, pinned: null, focusSet: null, inspectorOpen: window.innerWidth >= 1800, minimapOpen: true,
+  iconCache: new Map(), resizeObs: null, fitPending: false,
+};
+
+function uvGraphStructure(model) {
+  return [...model.edges.keys()].sort().join('|') + '#' + model.sinks.map(s => s.id).join(',');
+}
+
+// `box` is the canvas area ({ w, h }). Spacing is chosen so the laid-out graph
+// has the canvas's shape and, at the largest zoom "fit" will use, about its
+// size — so fit fills the canvas instead of being bound by one side or by the
+// zoom cap.
+const UG_FIT_MAX_K = 1.25;
+function uvGraphLayout(model, box = null) {
+  const ids = new Set();
+  model.edges.forEach(e => { ids.add(e.from); ids.add(e.to); });
+  model.items.forEach(n => { if (n.out > USAGE_EPS || n.con > USAGE_EPS) ids.add(n.id); });
+  const ins = new Map(), outs = new Map();
+  ids.forEach(id => { ins.set(id, []); outs.set(id, []); });
+  model.edges.forEach(e => { outs.get(e.from).push(e); ins.get(e.to).push(e); });
+
+  // Back edges: DFS from the sources, in raw display order.
+  const state = new Map();
+  const back = new Set();
+  const order = [];
+  const dfs = id => {
+    state.set(id, 1);
+    for (const e of outs.get(id)) {
+      const s = state.get(e.to);
+      if (s === 1) back.add(e.key);
+      else if (!s) dfs(e.to);
+    }
+    state.set(id, 2);
+    order.push(id);
+  };
+  const sources = [...ids].filter(id => !ins.get(id).length)
+    .sort((a, b) => rawOrderIndex(a) - rawOrderIndex(b));
+  sources.forEach(id => { if (!state.has(id)) dfs(id); });
+  [...ids].forEach(id => { if (!state.has(id)) dfs(id); });
+
+  const layer = new Map();
+  const lay = id => {
+    if (layer.has(id)) return layer.get(id);
+    layer.set(id, 0); // provisional, guards any residual cycle
+    const preds = ins.get(id).filter(e => !back.has(e.key));
+    const v = preds.length ? Math.max(...preds.map(e => lay(e.from))) + 1 : 0;
+    layer.set(id, v);
+    return v;
+  };
+  ids.forEach(lay);
+  let maxL = Math.max(0, ...layer.values());
+  // Outputs that nothing else consumes line up in the last column.
+  ids.forEach(id => {
+    const forward = outs.get(id).filter(e => !back.has(e.key));
+    const isSink = id === SINK_POWER || id === SINK_DISPOSAL || model.sinkById.has(id);
+    if (isSink && !forward.length) layer.set(id, maxL);
+  });
+  maxL = Math.max(0, ...layer.values());
+  // Pull each intermediate right, to just before its nearest consumer, so a
+  // part made early but used only at the end doesn't drag a line across the
+  // whole canvas. `order` lists consumers before producers, so every node's
+  // consumers have already settled. Raw materials stay in the first column.
+  order.forEach(id => {
+    if (!ins.get(id).length) return;
+    const forward = outs.get(id).filter(e => !back.has(e.key));
+    if (!forward.length) return;
+    const target = Math.min(...forward.map(e => layer.get(e.to))) - 1;
+    if (target > layer.get(id)) layer.set(id, target);
+  });
+
+  const cols = Array.from({ length: maxL + 1 }, () => []);
+  order.slice().reverse().forEach(id => cols[layer.get(id)].push(id));
+  const { cardW, cardH, pad } = UG;
+  const maxCount = Math.max(1, ...cols.map(c => c.length));
+  // The size the canvas holds at the zoom cap; spacing grows toward it.
+  const room = box ? { w: box.w / UG_FIT_MAX_K * 0.94, h: box.h / UG_FIT_MAX_K * 0.94 } : null;
+  const rowGap = room && maxCount > 1
+    ? Math.max(UG.rowGap, Math.min(90, (room.h - pad * 2 + UG.rowGap) / maxCount - cardH))
+    : UG.rowGap;
+  const rowH = cardH + rowGap;
+  const height = pad * 2 + maxCount * rowH - rowGap;
+  // Column gap: the width the graph should have — the canvas's shape at
+  // this height, and at least the room the zoom cap leaves — spread over the
+  // columns, within readable limits.
+  const wantW = room ? Math.max(height * (box.w / box.h), room.w) : height * 1.6;
+  const colGap = maxL > 0
+    ? Math.max(64, Math.min(260, (wantW - pad * 2 - cardW) / maxL - cardW))
+    : UG.colGap;
+  const colW = cardW + colGap;
+  const X = new Map(), Y = new Map();
+  const assign = () => cols.forEach((col, c) => {
+    const off = (maxCount - col.length) * rowH / 2;
+    col.forEach((id, i) => { X.set(id, pad + c * colW); Y.set(id, pad + off + i * rowH); });
+  });
+  assign();
+  const mean = list => list.length ? list.reduce((s, v) => s + v, 0) / list.length : null;
+  for (let it = 0; it < 8; it++) {
+    for (let c = 1; c <= maxL; c++) {
+      const key = id => mean(ins.get(id).filter(e => !back.has(e.key)).map(e => Y.get(e.from))) ?? Y.get(id);
+      cols[c].sort((a, b) => key(a) - key(b));
+      assign();
+    }
+    for (let c = maxL - 1; c >= 0; c--) {
+      const key = id => mean(outs.get(id).filter(e => !back.has(e.key)).map(e => Y.get(e.to))) ?? Y.get(id);
+      cols[c].sort((a, b) => key(a) - key(b));
+      assign();
+    }
+  }
+
+  // Ports: spread a card's incoming and outgoing edges down its edge so
+  // their rate labels don't stack on one point.
+  const port = new Map();
+  ids.forEach(id => {
+    const spread = (list, end) => {
+      const sorted = list.slice().sort((a, b) => Y.get(end === 'in' ? a.from : a.to) - Y.get(end === 'in' ? b.from : b.to));
+      const n = sorted.length;
+      sorted.forEach((e, i) => {
+        const y = Y.get(id) + cardH * (n === 1 ? 0.5 : 0.25 + 0.5 * i / (n - 1));
+        port.set(`${e.key}:${end}`, y);
+      });
+    };
+    spread(ins.get(id), 'in');
+    spread(outs.get(id), 'out');
+  });
+
+  const width = pad * 2 + maxL * colW + cardW;
+  return { ids: [...ids], ins, outs, back, layer, X, Y, port, width, height, colW, colGap };
+}
+
+function uvEdgeColor(model, e) {
+  if (e.to === SINK_POWER) return SINK_FIXED_COLORS[SINK_POWER];
+  if (e.to === SINK_DISPOSAL) return SINK_FIXED_COLORS[SINK_DISPOSAL];
+  const shares = usageSinkShares(model, e.to);
+  const top = shares.sort((a, b) => b.share - a.share)[0];
+  return top && top.share > 0.98 ? top.sink.color : UG.colors.edge;
+}
+function uvNodeColor(model, id) {
+  if (model.sinkById.has(id)) return model.sinkById.get(id).color;
+  return null;
+}
+
+function uvEdgeGeometry(L, e) {
+  const { cardW } = UG;
+  const x1 = L.X.get(e.from) + cardW, y1 = L.port.get(`${e.key}:out`);
+  const x2 = L.X.get(e.to), y2 = L.port.get(`${e.key}:in`);
+  if (L.back.has(e.key) || x2 <= x1) {
+    // Loop back: leave right, swing under both cards, enter from the left.
+    const drop = Math.max(L.Y.get(e.from), L.Y.get(e.to)) + UG.cardH + 22;
+    const d = `M${x1},${y1} C${x1 + 70},${y1} ${x1 + 70},${drop} ${x1 - 30},${drop} L${x2 + 30},${drop} C${x2 - 70},${drop} ${x2 - 70},${y2} ${x2},${y2}`;
+    return { d, lx: (x1 + x2) / 2, ly: drop - 5 };
+  }
+  const dx = Math.max(40, (x2 - x1) * 0.5);
+  const d = `M${x1},${y1} C${x1 + dx},${y1} ${x2 - dx},${y2} ${x2},${y2}`;
+  // Label in the gap just before the destination card.
+  const target = x2 - L.colGap / 2;
+  let best = null;
+  for (let i = 0; i <= 40; i++) {
+    const t = i / 40, mt = 1 - t;
+    const x = mt ** 3 * x1 + 3 * mt * mt * t * (x1 + dx) + 3 * mt * t * t * (x2 - dx) + t ** 3 * x2;
+    const y = mt ** 3 * y1 + 3 * mt * mt * t * y1 + 3 * mt * t * t * y2 + t ** 3 * y2;
+    if (!best || Math.abs(x - target) < Math.abs(best.x - target)) best = { x, y };
+  }
+  return { d, lx: best.x, ly: best.y - 5 };
+}
+
+// The world markup. `iconHref(path)` lets the PNG export swap in data URIs.
+function uvGraphWorldSVG(model, L, iconHref = p => p) {
+  const C = UG.colors, { cardW, cardH } = UG;
+  const edgeW = rate => Math.max(1.4, Math.min(13, Math.sqrt(rate) / 2.6));
+  let edges = '', labels = '';
+  model.edges.forEach(e => {
+    if (!L.X.has(e.from) || !L.X.has(e.to)) return;
+    const g = uvEdgeGeometry(L, e);
+    const dash = e.kind === 'byproduct' ? ' stroke-dasharray="6 5"' : e.kind === 'catalyst' ? ' stroke-dasharray="2 4"' : '';
+    edges += `<path class="ug-edge" data-edge="${_esc(e.key)}" d="${g.d}" fill="none" stroke="${uvEdgeColor(model, e)}" stroke-width="${edgeW(e.rate).toFixed(1)}" stroke-linecap="round" stroke-opacity="0.92"${dash}></path>`;
+    labels += `<text class="ug-elabel" data-edge="${_esc(e.key)}" x="${g.lx.toFixed(1)}" y="${g.ly.toFixed(1)}" text-anchor="middle" font-family="${UG.mono}" font-size="10" fill="${C.text}" stroke="${C.bg}" stroke-width="3.5" paint-order="stroke" stroke-linejoin="round">${uvRate(e.rate)}/min</text>`;
+  });
+
+  const icon = (id, x, y, s) => {
+    const info = uvNodeInfo(model, id);
+    if (info.iconFile) {
+      let out = `<image href="${iconHref(`assets/icons/items/${info.iconFile}`)}" x="${x}" y="${y}" width="${s}" height="${s}" preserveAspectRatio="xMidYMid meet"></image>`;
+      if (info.fillIcon) {
+        const fs = s * 0.58;
+        out += `<image href="${iconHref(`assets/icons/items/${info.fillIcon}`)}" x="${x + (s - fs) / 2}" y="${y + s * 0.56 - fs / 2}" width="${fs}" height="${fs}"></image>`;
+      }
+      return out;
+    }
+    if (info.facIcon) return `<image href="${iconHref(`assets/icons/facilities/${info.facIcon}`)}" x="${x}" y="${y}" width="${s}" height="${s}"></image>`;
+    return `<rect x="${x + 6}" y="${y + 6}" width="${s - 12}" height="${s - 12}" rx="4" fill="none" stroke="${C.text3}" stroke-dasharray="3 3"></rect>`;
+  };
+
+  let nodes = '';
+  L.ids.forEach(id => {
+    const x = L.X.get(id), y = L.Y.get(id);
+    const n = model.items.get(id);
+    const info = uvNodeInfo(model, id);
+    const sinkColor = uvNodeColor(model, id);
+    const raw = !!n?.raw;
+    const stroke = sinkColor || C.cardBorder;
+    const sw = sinkColor ? 2 : 1.2;
+    let rate, facList = [];
+    if (id === SINK_POWER) { rate = model.sinkById.get(SINK_POWER)?.rate || 0; facList = [['power_station_1', model.plan.facilityEffective.get('power_station_1') || 0]]; }
+    else if (id === SINK_DISPOSAL) { rate = model.disposalRecipes.reduce((s, r) => s + r.ins.reduce((a, x) => a + x.rate, 0), 0); facList = model.disposalRecipes.map(r => [r.facilityId, r.active]); }
+    else { rate = n?.out || 0; facList = raw ? uvRawPickup(n, n.supply) : n ? uvProducerFacilities(n) : []; }
+    const cap = raw ? uvRawCap(id) : null;
+    const capRatio = cap > 0 ? n.supply / cap : null;
+    const rateFill = capRatio == null ? C.text2 : capRatio > 1 + 1e-6 ? C.danger : capRatio >= 0.98 ? C.warn : C.text2;
+    const cx = x + cardW / 2;
+    const count = facList.length ? `×${uvCount(facList.reduce((s, [, c]) => s + c, 0))}` : '';
+    const surplus = n?.surplus > USAGE_EPS
+      ? `<circle cx="${x + cardW - 3}" cy="${y + 3}" r="4" fill="${C.warn}"><title>+${uvRate(n.surplus)}/min surplus</title></circle>` : '';
+    const capBar = capRatio != null
+      ? `<rect x="${x + 3}" y="${y + cardH - 4}" width="${(cardW - 6) * Math.min(1, capRatio)}" height="2.5" rx="1" fill="${rateFill === C.text2 ? C.pos : rateFill}"></rect>` : '';
+    // Tooltip: only what the tile doesn't show — the name, which buildings,
+    // and how much is sold. The rate and count are printed under the tile.
+    const tip = `${info.name}${facList.length ? ` · ${facList.map(([f]) => facilityTypeById[f]?.name || f).join(', ')}` : ''}${sinkColor && model.sinkById.get(id)?.kind === 'product' ? ` · ${uvRate(n.sell)}/min sold` : ''}`;
+    // With Details open, hovering already shows all of this beside the graph,
+    // so the native tooltip would only repeat it.
+    nodes += `<g class="ug-node" data-node="${_esc(id)}" tabindex="0" role="button" aria-label="${_esc(`${tip}, ${uvRate(rate)} per minute`)}">
+      ${_ug.inspectorOpen ? '' : `<title>${_esc(tip)}</title>`}
+      <rect x="${x}" y="${y}" width="${cardW}" height="${cardH}" rx="6" fill="${C.card}" stroke="${stroke}" stroke-width="${sw}"${raw ? ' stroke-dasharray="3 2"' : ''}></rect>
+      ${icon(id, x + 4, y + 4, cardW - 8)}
+      <text x="${cx}" y="${y + cardH + 12}" text-anchor="middle" font-family="${UG.mono}" font-size="10.5" fill="${rateFill}" stroke="${C.bg}" stroke-width="3.5" paint-order="stroke" stroke-linejoin="round">${uvRate(rate)}</text>
+      ${count ? `<text x="${cx}" y="${y + cardH + 23.5}" text-anchor="middle" font-family="${UG.mono}" font-size="10" fill="${C.text2}" stroke="${C.bg}" stroke-width="3.5" paint-order="stroke" stroke-linejoin="round">${count}</text>` : ''}
+      ${capBar}${surplus}
+    </g>`;
+  });
+  const colLabels = `<text x="${UG.pad + cardW / 2}" y="${UG.pad - 26}" text-anchor="middle" font-family="${UG.font}" font-size="10" letter-spacing="1" fill="${C.text3}">RAW</text>
+    <text x="${L.width - UG.pad - cardW / 2}" y="${UG.pad - 26}" text-anchor="middle" font-family="${UG.font}" font-size="10" letter-spacing="1" fill="${C.text3}">OUTPUTS</text>`;
+  return `${colLabels}<g class="ug-edges">${edges}</g><g class="ug-nodes">${nodes}</g><g class="ug-labels">${labels}</g>`;
+}
+
+const UG_ICON = {
+  plus: '<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>',
+  minus: '<svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg>',
+  fit: '<svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>',
+  full: '<svg viewBox="0 0 24 24"><path d="M8 3H3v5M16 3h5v5M8 21H3v-5M16 21h5v-5"/></svg>',
+  unfull: '<svg viewBox="0 0 24 24"><path d="M3 8h5V3M21 8h-5V3M3 16h5v5M21 16h-5v5"/></svg>',
+  png: '<svg viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M4 21h16"/></svg>',
+  map: '<svg viewBox="0 0 24 24"><path d="M9 4 3 6v14l6-2 6 2 6-2V4l-6 2-6-2zM9 4v14M15 6v14"/></svg>',
+  info: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/></svg>',
+};
+
+function renderUsageGraph(host, model, incremental) {
+  _ug.model = model;
+  let stage = (_ug.maxWrap || host).querySelector('.ug-stage');
+  if (!stage) {
+    // The details column is docked beside the canvas rather than floating over
+    // it, so it never hides part of the graph or shrinks what "fit" can use.
+    host.innerHTML = `
+      <div class="ug-wrap">
+       <div class="ug-body">
+        <div class="ug-stage" tabindex="-1">
+          <svg class="ug-svg" role="img" aria-label="Production flow graph"><g class="ug-world"></g></svg>
+          <div class="ug-top">
+            <span class="ug-hint">Scroll to zoom · drag to pan · click a card to pin it</span>
+            <span class="ug-top-actions">
+              <button type="button" class="ug-btn" data-ug="png" aria-label="Export the whole graph as a PNG">${UG_ICON.png}<span>Export PNG</span></button>
+              <button type="button" class="ug-btn" data-ug="inspector" aria-label="Show or hide details">${UG_ICON.info}<span>Details</span></button>
+              <button type="button" class="ug-btn" data-ug="full" aria-label="Full screen">${UG_ICON.full}<span>Full screen</span></button>
+            </span>
+          </div>
+          <div class="ug-controls" role="group" aria-label="Zoom">
+            <button type="button" class="ug-ctl" data-ug="in" title="Zoom in">${UG_ICON.plus}</button>
+            <span class="ug-zoom uv-num" aria-live="polite">100%</span>
+            <button type="button" class="ug-ctl" data-ug="out" title="Zoom out">${UG_ICON.minus}</button>
+            <button type="button" class="ug-ctl" data-ug="fit" title="Fit everything">${UG_ICON.fit}</button>
+            <button type="button" class="ug-ctl" data-ug="map" title="Show or hide the minimap">${UG_ICON.map}</button>
+          </div>
+          <div class="ug-minimap"><svg><g class="ug-mm-nodes"></g><path class="ug-mm-mask" fill-rule="evenodd"></path><rect class="ug-mm-view"></rect></svg></div>
+        </div>
+        <aside class="ug-inspector" aria-label="Graph details"></aside>
+       </div>
+      </div>`;
+    stage = host.querySelector('.ug-stage');
+    uvBindGraph(stage);
+    _ug.structure = '';
+  }
+  const structure = uvGraphStructure(model);
+  const changed = structure !== _ug.structure;
+  _ug.structure = structure;
+  // Show/hide the details column first: the canvas's shape decides the layout.
+  stage.closest('.ug-wrap').classList.toggle('no-inspector', !_ug.inspectorOpen);
+  stage.classList.toggle('no-minimap', !_ug.minimapOpen);
+  _ug.layout = uvGraphLayout(model, stage.clientWidth ? uvGraphFitBox(stage) : null);
+  stage.querySelector('.ug-world').innerHTML = uvGraphWorldSVG(model, _ug.layout);
+  uvRenderMinimapNodes(stage);
+  if (_ug.pinned && !_ug.layout.X.has(_ug.pinned)) _ug.pinned = null;
+  if (_ug.hover && !_ug.layout.X.has(_ug.hover)) _ug.hover = null;
+  if (changed || !incremental) {
+    if (stage.clientWidth) uvGraphFit(stage, true); else _ug.fitPending = true;
+  } else uvGraphApply(stage);
+  uvGraphFocus(stage);
+}
+
+// The area fitting aims at: the canvas below its floating toolbar.
+function uvGraphFitBox(stage) {
+  const w = stage.clientWidth || 600, h = stage.clientHeight || 400;
+  const top = 40;
+  return { x: 0, y: top, w: Math.max(120, w), h: Math.max(120, h - top) };
+}
+// Graph cards made by (or picked up by) a given building type.
+function uvGraphIdsForFacility(model, fid) {
+  return new Set(_ug.layout.ids.filter(id => {
+    const n = model.items.get(id);
+    return n && (n.producers.some(p => p.r.facilityId === fid) || (n.raw && rawMaterialSourcesDB[id]?.facilityId === fid));
+  }));
+}
+function uvGraphFitK(stage) {
+  const L = _ug.layout, box = uvGraphFitBox(stage);
+  return Math.min(box.w / L.width, box.h / L.height);
+}
+// Fully zoomed out shows the whole graph at a third of the fit size, so
+// it is always reachable — and more — whatever the plan's size.
+function uvGraphMinK(stage) { return Math.min(UG.minK * 10, uvGraphFitK(stage) / 3, 0.25); }
+
+// `opening` is the automatic fit when the graph first appears. On a phone-
+// sized canvas "everything" is too small to read, so it opens at a legible
+// zoom showing the outputs (right edge) instead; the Fit button still fits all.
+function uvGraphFit(stage, opening = false) {
+  const L = _ug.layout;
+  if (!L) return;
+  _ug.fitPending = false;
+  const box = uvGraphFitBox(stage);
+  let k = Math.max(uvGraphMinK(stage), Math.min(UG_FIT_MAX_K, uvGraphFitK(stage) * 0.94));
+  if (opening && box.w < 600 && k < 0.65) {
+    k = 0.65;
+    _ug.view = { k, x: box.w - L.width * k + UG.pad * k * 0.5, y: box.y + (box.h - L.height * k) / 2 };
+  } else {
+    _ug.view = { k, x: box.x + (box.w - L.width * k) / 2, y: box.y + (box.h - L.height * k) / 2 };
+  }
+  _ug.size = { w: stage.clientWidth, h: stage.clientHeight };
+  uvGraphApply(stage);
+}
+function uvGraphZoomAt(stage, factor, px, py) {
+  const v = _ug.view;
+  const k = Math.max(uvGraphMinK(stage), Math.min(UG.maxK, v.k * factor));
+  const f = k / v.k;
+  _ug.view = { k, x: px - (px - v.x) * f, y: py - (py - v.y) * f };
+  uvGraphApply(stage);
+}
+function uvGraphApply(stage) {
+  const v = _ug.view;
+  stage.querySelector('.ug-world').setAttribute('transform', `translate(${v.x.toFixed(2)},${v.y.toFixed(2)}) scale(${v.k.toFixed(5)})`);
+  stage.querySelector('.ug-zoom').textContent = `${Math.round(v.k * 100)}%`;
+  // Labels vanish once they are too small to read; they come back on zoom.
+  stage.classList.toggle('ug-far', v.k < 0.33);
+  uvRenderMinimapView(stage);
+}
+
+function uvRenderMinimapNodes(stage) {
+  const L = _ug.layout, model = _ug.model;
+  const svg = stage.querySelector('.ug-minimap svg');
+  const pad = 40;
+  svg.setAttribute('viewBox', `${-pad} ${-pad} ${L.width + pad * 2} ${L.height + pad * 2}`);
+  svg.setAttribute('preserveAspectRatio', 'xMidYMid meet');
+  stage.querySelector('.ug-mm-nodes').innerHTML = L.ids.map(id =>
+    `<rect x="${L.X.get(id)}" y="${L.Y.get(id)}" width="${UG.cardW}" height="${UG.cardH}" rx="10" fill="${uvNodeColor(model, id) || '#52525b'}"></rect>`).join('');
+}
+function uvRenderMinimapView(stage) {
+  const L = _ug.layout, v = _ug.view;
+  if (!L) return;
+  const w = stage.clientWidth, h = stage.clientHeight;
+  const vx = -v.x / v.k, vy = -v.y / v.k, vw = w / v.k, vh = h / v.k;
+  const pad = 40 + Math.max(L.width, L.height) * 4;
+  const ox = -pad, oy = -pad, ow = L.width + pad * 2, oh = L.height + pad * 2;
+  stage.querySelector('.ug-mm-mask').setAttribute('d',
+    `M${ox},${oy}h${ow}v${oh}h${-ow}z M${vx},${vy}v${vh}h${vw}v${-vh}z`);
+  const r = stage.querySelector('.ug-mm-view');
+  r.setAttribute('x', vx); r.setAttribute('y', vy);
+  r.setAttribute('width', Math.max(1, vw)); r.setAttribute('height', Math.max(1, vh));
+}
+
+function uvBindGraph(stage) {
+  const svg = stage.querySelector('.ug-svg');
+  const pointers = new Map();
+  let drag = null, pinch = null, suppressClick = false;
+  const local = e => { const r = stage.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; };
+
+  svg.addEventListener('wheel', e => {
+    e.preventDefault();
+    const p = local(e);
+    const delta = e.deltaMode === 1 ? e.deltaY * 16 : e.deltaY;
+    uvGraphZoomAt(stage, Math.exp(-delta * (e.ctrlKey ? 0.01 : 0.0016)), p.x, p.y);
+  }, { passive: false });
+
+  svg.addEventListener('pointerdown', e => {
+    if (e.button !== 0 && e.pointerType === 'mouse') return;
+    pointers.set(e.pointerId, local(e));
+    if (pointers.size === 1) {
+      const p = local(e);
+      drag = { sx: p.x, sy: p.y, vx: _ug.view.x, vy: _ug.view.y, moved: false, id: e.pointerId };
+    } else if (pointers.size === 2) {
+      const [a, b] = [...pointers.values()];
+      pinch = { d: Math.hypot(a.x - b.x, a.y - b.y), k: _ug.view.k };
+      drag = null;
+    }
+  });
+  svg.addEventListener('pointermove', e => {
+    if (!pointers.has(e.pointerId)) return;
+    pointers.set(e.pointerId, local(e));
+    if (pinch && pointers.size === 2) {
+      const [a, b] = [...pointers.values()];
+      const d = Math.hypot(a.x - b.x, a.y - b.y);
+      const target = pinch.k * d / Math.max(1, pinch.d);
+      uvGraphZoomAt(stage, target / _ug.view.k, (a.x + b.x) / 2, (a.y + b.y) / 2);
+      suppressClick = true;
+      return;
+    }
+    if (!drag) return;
+    const p = local(e);
+    const dx = p.x - drag.sx, dy = p.y - drag.sy;
+    if (!drag.moved && Math.hypot(dx, dy) < 4) return;
+    if (!drag.moved) {
+      drag.moved = true;
+      try { svg.setPointerCapture(e.pointerId); } catch {}
+      stage.classList.add('ug-panning');
+    }
+    _ug.view.x = drag.vx + dx;
+    _ug.view.y = drag.vy + dy;
+    uvGraphApply(stage);
+  });
+  const end = e => {
+    pointers.delete(e.pointerId);
+    if (drag?.moved) suppressClick = true;
+    if (pointers.size < 2) pinch = null;
+    if (!pointers.size) { drag = null; stage.classList.remove('ug-panning'); }
+  };
+  svg.addEventListener('pointerup', end);
+  svg.addEventListener('pointercancel', end);
+
+  svg.addEventListener('click', e => {
+    if (suppressClick) { suppressClick = false; return; }
+    const g = e.target.closest('.ug-node');
+    const id = g?.dataset.node || null;
+    _ug.pinned = id && _ug.pinned !== id ? id : null;
+    uvGraphFocus(stage);
+  });
+  svg.addEventListener('mouseover', e => {
+    if (drag?.moved) return;
+    const g = e.target.closest('.ug-node');
+    const id = g?.dataset.node || null;
+    if (id !== _ug.hover) { _ug.hover = id; uvGraphFocus(stage); }
+  });
+  svg.addEventListener('mouseleave', () => { if (_ug.hover) { _ug.hover = null; uvGraphFocus(stage); } });
+  svg.addEventListener('focusin', e => {
+    const g = e.target.closest('.ug-node');
+    if (g) { _ug.hover = g.dataset.node; uvGraphFocus(stage); }
+  });
+  svg.addEventListener('keydown', e => {
+    const g = e.target.closest('.ug-node');
+    if (g && (e.key === 'Enter' || e.key === ' ')) {
+      e.preventDefault();
+      _ug.pinned = _ug.pinned === g.dataset.node ? null : g.dataset.node;
+      uvGraphFocus(stage);
+    }
+  });
+  stage.addEventListener('keydown', e => {
+    if (e.target.closest('input')) return;
+    const c = { x: stage.clientWidth / 2, y: stage.clientHeight / 2 };
+    if (e.key === '+' || e.key === '=') uvGraphZoomAt(stage, 1.25, c.x, c.y);
+    else if (e.key === '-') uvGraphZoomAt(stage, 0.8, c.x, c.y);
+    else if (e.key === '0') uvGraphFit(stage);
+    else if (e.key === 'Escape' && stage.classList.contains('ug-max')) uvToggleFullscreen(stage);
+    else return;
+    e.preventDefault();
+  });
+
+  stage.querySelectorAll('[data-ug]').forEach(b => b.addEventListener('click', () => {
+    const c = { x: stage.clientWidth / 2, y: stage.clientHeight / 2 };
+    switch (b.dataset.ug) {
+      case 'in': uvGraphZoomAt(stage, 1.3, c.x, c.y); break;
+      case 'out': uvGraphZoomAt(stage, 1 / 1.3, c.x, c.y); break;
+      case 'fit': uvGraphFit(stage); break;
+      case 'map': _ug.minimapOpen = !_ug.minimapOpen; stage.classList.toggle('no-minimap', !_ug.minimapOpen); break;
+      // The canvas changes shape, so lay the graph out again for it.
+      case 'inspector': _ug.inspectorOpen = !_ug.inspectorOpen; renderUsagePanel(_lastPlanAggregates, false); break;
+      case 'full': uvToggleFullscreen(stage); break;
+      case 'png': uvExportGraphPng(b); break;
+    }
+  }));
+
+  // Minimap: click or drag to move the viewport there; wheel zooms.
+  const mm = stage.querySelector('.ug-minimap svg');
+  const mmWorld = e => {
+    const pt = mm.createSVGPoint();
+    pt.x = e.clientX; pt.y = e.clientY;
+    return pt.matrixTransform(mm.getScreenCTM().inverse());
+  };
+  const centerOn = e => {
+    const p = mmWorld(e), v = _ug.view;
+    _ug.view = { k: v.k, x: stage.clientWidth / 2 - p.x * v.k, y: stage.clientHeight / 2 - p.y * v.k };
+    uvGraphApply(stage);
+  };
+  let mmDrag = false;
+  mm.addEventListener('pointerdown', e => {
+    mmDrag = true;
+    try { mm.setPointerCapture(e.pointerId); } catch {}
+    centerOn(e);
+    e.stopPropagation();
+  });
+  mm.addEventListener('pointermove', e => { if (mmDrag) centerOn(e); });
+  mm.addEventListener('pointerup', () => { mmDrag = false; });
+  mm.addEventListener('pointercancel', () => { mmDrag = false; });
+  mm.addEventListener('wheel', e => {
+    e.preventDefault();
+    uvGraphZoomAt(stage, Math.exp(-e.deltaY * 0.0016), stage.clientWidth / 2, stage.clientHeight / 2);
+  }, { passive: false });
+
+  // Keep the view centred when the stage changes size (full screen, window).
+  // uvGraphFit records the size it fitted to, so a fit is never shifted again.
+  _ug.size = { w: 0, h: 0 };
+  _ug.resizeObs?.disconnect();
+  _ug.resizeObs = new ResizeObserver(() => {
+    const w = stage.clientWidth, h = stage.clientHeight;
+    if (!w || !h) return;
+    if (_ug.fitPending) { uvGraphFit(stage, true); return; }
+    const last = _ug.size;
+    if (last.w) { _ug.view.x += (w - last.w) / 2; _ug.view.y += (h - last.h) / 2; }
+    _ug.size = { w, h };
+    uvGraphApply(stage);
+  });
+  _ug.resizeObs.observe(stage);
+}
+
+// The graph's wrapper, wherever it currently lives (see uvSetMax).
+function uvGraphWrap() {
+  return _ug.maxWrap || document.querySelector('#usage-view .ug-wrap');
+}
+function uvToggleFullscreen(stage) {
+  const wrap = stage.closest('.ug-wrap');
+  const isNative = document.fullscreenElement === wrap;
+  if (isNative) { document.exitFullscreen?.(); return; }
+  if (wrap.classList.contains('ug-max')) { uvSetMax(wrap, false); return; }
+  if (wrap.requestFullscreen) {
+    wrap.requestFullscreen().catch(() => uvSetMax(wrap, true));
+  } else uvSetMax(wrap, true);
+}
+// Fallback when the Fullscreen API is refused: pin the graph over the page.
+// The panel's backdrop-filter makes it the containing block for fixed
+// descendants, so the wrapper moves to <body> while maximised and back after.
+function uvSetMax(wrap, on) {
+  if (on && !_ug.maxWrap) {
+    _ug.maxHome = document.createComment('usage graph');
+    wrap.before(_ug.maxHome);
+    document.body.appendChild(wrap);
+    _ug.maxWrap = wrap;
+  } else if (!on && _ug.maxWrap) {
+    if (_ug.maxHome?.isConnected) _ug.maxHome.replaceWith(wrap); else wrap.remove();
+    _ug.maxWrap = _ug.maxHome = null;
+  }
+  wrap.classList.toggle('ug-max', on);
+  wrap.querySelector('.ug-stage').classList.toggle('ug-max', on);
+  uvSyncFullButton(wrap);
+  // New canvas shape: lay out and fit again.
+  requestAnimationFrame(() => renderUsagePanel(_lastPlanAggregates, false));
+  if (on) wrap.querySelector('.ug-stage').focus({ preventScroll: true });
+}
+function uvSyncFullButton(wrap) {
+  const on = document.fullscreenElement === wrap || wrap.classList.contains('ug-max');
+  const btn = wrap.querySelector('[data-ug="full"]');
+  if (btn) btn.innerHTML = `${on ? UG_ICON.unfull : UG_ICON.full}<span>${on ? 'Exit full screen' : 'Full screen'}</span>`;
+}
+document.addEventListener('fullscreenchange', () => {
+  const wrap = uvGraphWrap();
+  if (!wrap) return;
+  uvSyncFullButton(wrap);
+  requestAnimationFrame(() => renderUsagePanel(_lastPlanAggregates, false));
+});
+
+function uvGraphFocus(stage) {
+  const model = _ug.model, L = _ug.layout;
+  if (!model || !L) return;
+  const id = _ug.hover || _ug.pinned;
+  const svg = stage.querySelector('.ug-svg');
+  const nodes = svg.querySelectorAll('.ug-node');
+  const edges = svg.querySelectorAll('.ug-edge, .ug-elabel');
+  const set = _ug.focusSet;
+  if (!id && !set) {
+    svg.classList.remove('focusing');
+    nodes.forEach(n => n.classList.remove('on', 'me'));
+    edges.forEach(e => e.classList.remove('on'));
+    uvRenderInspector(stage, null);
+    return;
+  }
+  let up, down;
+  if (set) { up = set; down = new Set(); }
+  else {
+    up = new Set([id]); down = new Set([id]);
+    const walk = (start, dir, acc) => {
+      const stack = [start];
+      while (stack.length) {
+        const cur = stack.pop();
+        for (const e of (dir === 'up' ? L.ins : L.outs).get(cur) || []) {
+          const nxt = dir === 'up' ? e.from : e.to;
+          if (!acc.has(nxt)) { acc.add(nxt); stack.push(nxt); }
+        }
+      }
+    };
+    walk(id, 'up', up);
+    walk(id, 'down', down);
+  }
+  svg.classList.add('focusing');
+  // The whole chain's lines light up, but of its cards only the focused one,
+  // its direct inputs and consumers, and the outputs it ends in — the cards
+  // in between stay dark so the trace reads as "from here to there".
+  let litNodes = up;
+  if (!set) {
+    litNodes = new Set([id]);
+    (L.ins.get(id) || []).forEach(e => litNodes.add(e.from));
+    (L.outs.get(id) || []).forEach(e => litNodes.add(e.to));
+    down.forEach(nid => { if (model.sinkById.has(nid)) litNodes.add(nid); });
+  }
+  nodes.forEach(g => {
+    const nid = g.dataset.node;
+    g.classList.toggle('on', litNodes.has(nid));
+    g.classList.toggle('me', nid === id && !set);
+  });
+  edges.forEach(el => {
+    const e = model.edges.get(el.dataset.edge);
+    if (!e) return;
+    const inChain = (up.has(e.from) && up.has(e.to)) || (down.has(e.from) && down.has(e.to));
+    // Rate labels only on the focused card's own lines, as in the mockup.
+    const on = el.classList.contains('ug-elabel') ? !set && (e.from === id || e.to === id) : inChain;
+    el.classList.toggle('on', on);
+  });
+  if (!set) uvRenderInspector(stage, id);
+}
+
+function uvRenderInspector(stage, id) {
+  const el = stage.closest('.ug-wrap').querySelector('.ug-inspector');
+  const model = _ug.model;
+  // Packed building totals, as in the stats bar; hover one to find it.
+  const buildings = [...model.plan.facilityEffective.entries()]
+    .filter(([, v]) => v > 1e-9).sort((a, b) => b[1] - a[1]);
+  const legend = `<div class="ug-sec"><h4>Outputs</h4>${model.sinks.map(s =>
+    `<div class="ug-line ug-legend" data-sink="${_esc(s.id)}">
+      <span class="uv-dot" style="background:${s.color}"></span>${uvIconHTML(model, s.id, 'uv-ico-s')}
+      <span class="ug-lname">${_esc(uvSinkName(model, s))}</span>
+      ${s.rate > 0 ? `<span class="uv-num">${uvRate(s.rate)}</span>` : ''}</div>`).join('')}
+    <p class="uv-muted ug-legend-note">Solid lines carry inputs, dashed ones byproducts, dotted ones Transmuter catalyst. A coloured line serves one output only.</p></div>
+    ${buildings.length ? `<div class="ug-sec"><h4>Buildings · hover to find</h4>${buildings.map(([fid, v]) => {
+      const f = facilityTypeById[fid];
+      return `<div class="ug-line ug-legend" data-fac="${_esc(fid)}">${uvFacIconHTML(fid)}<span class="ug-lname">${_esc(f?.name || fid)}</span><span class="uv-num">×${uvCount(v)}</span></div>`;
+    }).join('')}</div>` : ''}`;
+  if (!id) {
+    el.innerHTML = `<p class="uv-muted ug-empty">Hover a card to trace it back to raw materials and forward to the outputs it feeds.</p>${legend}`;
+  } else {
+    const L = _ug.layout;
+    el.innerHTML = uvItemDetailHTML(model, id, L.ins.get(id) || [], L.outs.get(id) || [],
+      _ug.pinned === id ? '<div class="uv-muted ug-pinned">Pinned. Click it again or click empty space to clear.</div>' : '') + legend;
+  }
+  uvBindInspectorLegend(stage, el, model);
+}
+
+// What one item is: its buildings, what it's made from and feeds, which
+// outputs it ends up in, and its raw cost. Shared by the Graph and Tree
+// details columns. `note` goes under the heading.
+function uvItemDetailHTML(model, id, inList, outList, note = '') {
+  const n = model.items.get(id);
+  const info = uvNodeInfo(model, id);
+  const line = (oid, v, extra = '') => `<div class="ug-line">${uvIconHTML(model, oid, 'uv-ico-s')}<span class="ug-lname">${_esc(uvNodeInfo(model, oid).name)}</span>${extra}<span class="uv-num">${uvRate(v)}/min</span></div>`;
+  const inEdges = inList.slice().sort((a, b) => b.rate - a.rate);
+  const outEdges = outList.slice().sort((a, b) => b.rate - a.rate);
+  const kindTag = e => e.kind === 'byproduct' ? '<span class="uv-tag by">byproduct</span>' : e.kind === 'catalyst' ? '<span class="uv-tag by">catalyst</span>' : '';
+  let head = '', body = '';
+  if (n) {
+      const facs = n.raw ? uvRawPickup(n, n.supply) : uvProducerFacilities(n);
+      const facLine = facs.map(([fid, c]) => `${_esc(facilityTypeById[fid]?.name || fid)} ×${uvCount(c)}`).join(', ');
+      const power = n.producers.reduce((s, { r }) => s + r.active * (facilityTypeById[r.facilityId]?.power || 0), 0);
+      head = `<div class="uv-muted">${facLine ? `${facLine}${power ? ` · ${uvPower(power)}` : ''} · ` : ''}<span class="uv-num">${uvRate(n.out)}/min</span></div>
+        ${n.raw && uvRawCap(id) != null ? `<div>Cap ${uvCapMeter(id, n.supply)}</div>` : ''}
+        ${n.byGen > USAGE_EPS ? `<div class="uv-muted">${uvRate(n.byGen)}/min arrives free as a byproduct.</div>` : ''}
+        ${n.imported > USAGE_EPS ? `<div class="uv-muted">${uvRate(n.imported)}/min comes from Metastorage.</div>` : ''}
+        ${n.surplus > USAGE_EPS ? `<div class="uv-warn">${uvRate(n.surplus)}/min surplus</div>` : ''}`;
+      const shares = usageSinkShares(model, id);
+      if (shares.length) body += `<div class="ug-sec"><h4>Ends up in</h4>${shares.map(({ sink, share }) =>
+        `<div class="ug-line"><span class="uv-dot" style="background:${sink.color}"></span><span class="ug-lname">${_esc(uvSinkName(model, sink))}</span><span class="ug-sbar"><i style="width:${(share * 100).toFixed(1)}%;background:${sink.color}"></i></span><span class="uv-num">${uvPct(share)}</span></div>`).join('')}</div>`;
+      const raws = n.leaf ? [] : usageRawCost(model, id, n.out);
+      if (raws.length) body += `<div class="ug-sec"><h4>Raw cost of all ${uvRate(n.out)}/min</h4>${raws.map(([rid, v]) => line(rid, v)).join('')}</div>`;
+    }
+  if (inEdges.length) body = `<div class="ug-sec"><h4>Made from</h4>${inEdges.map(e => line(e.from, e.rate, kindTag(e))).join('')}</div>` + body;
+  if (outEdges.length) body += `<div class="ug-sec"><h4>Feeds</h4>${outEdges.map(e => line(e.to, e.rate, kindTag(e))).join('')}</div>`;
+  return `<div class="ug-sec">
+      <h3>${uvIconHTML(model, id)}<span>${_esc(info.name)}</span></h3>
+      ${head}${note}
+    </div>${body}`;
+}
+
+function uvBindInspectorLegend(stage, el, model) {
+  el.querySelectorAll('.ug-legend').forEach(row => {
+    row.addEventListener('mouseenter', () => {
+      if (row.dataset.fac) {
+        _ug.focusSet = uvGraphIdsForFacility(model, row.dataset.fac);
+        uvGraphFocus(stage);
+        return;
+      }
+      const s = model.sinkById.get(row.dataset.sink);
+      const attr = model.attr.get(s.id);
+      const ids = new Set([...attr.total.keys()].filter(k => _ug.layout.X.has(k)));
+      if (_ug.layout.X.has(s.id)) ids.add(s.id);
+      if (s.kind === 'disposal') model.disposalRecipes.forEach(r => r.ins.forEach(x => ids.add(x.itemId)));
+      _ug.focusSet = ids;
+      uvGraphFocus(stage);
+    });
+    row.addEventListener('mouseleave', () => { _ug.focusSet = null; uvGraphFocus(stage); });
+  });
+}
+
+// PNG of the whole graph, independent of the current zoom. Icons are inlined
+// as data URIs because an SVG drawn into a canvas can't fetch its own images.
+async function uvExportGraphPng(btn) {
+  const model = _ug.model, L = _ug.layout;
+  if (!model || !L || btn.disabled) return;
+  btn.disabled = true;
+  const label = btn.querySelector('span');
+  const prev = label.textContent;
+  label.textContent = 'Exporting…';
+  try {
+    const paths = new Set();
+    uvGraphWorldSVG(model, L, p => { paths.add(p); return p; });
+    await Promise.all([...paths].map(async p => {
+      if (_ug.iconCache.has(p)) return;
+      try {
+        const blob = await (await fetch(p)).blob();
+        const url = await new Promise((res, rej) => {
+          const fr = new FileReader();
+          fr.onload = () => res(fr.result); fr.onerror = rej; fr.readAsDataURL(blob);
+        });
+        _ug.iconCache.set(p, url);
+      } catch { _ug.iconCache.set(p, ''); }
+    }));
+    const titleH = 70;
+    const W = Math.ceil(L.width), H = Math.ceil(L.height + titleH);
+    const outputs = model.sinks.filter(s => s.kind === 'product').map(s => `${uvSinkName(model, s)} ${uvRate(s.rate)}/min`).join(' · ');
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 ${-titleH} ${W} ${H}">
+      <rect x="0" y="${-titleH}" width="${W}" height="${H}" fill="${UG.colors.bg}"></rect>
+      <text x="${UG.pad}" y="${-titleH + 32}" font-family="${UG.font}" font-size="18" font-weight="600" fill="${UG.colors.text}">Endfield Production Solver</text>
+      <text x="${UG.pad}" y="${-titleH + 54}" font-family="${UG.font}" font-size="13" fill="${UG.colors.text2}">${_esc(outputs)}</text>
+      ${uvGraphWorldSVG(model, L, p => _ug.iconCache.get(p) || '')}
+    </svg>`;
+    // Canvas limits: keep the long side and the area inside what browsers draw.
+    let scale = Math.min(2, 16000 / Math.max(W, H), Math.sqrt(120e6 / (W * H)));
+    scale = Math.max(0.25, scale);
+    const img = new Image();
+    const svgUrl = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml;charset=utf-8' }));
+    try {
+      img.src = svgUrl;
+      await img.decode();
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.round(W * scale);
+      canvas.height = Math.round(H * scale);
+      const ctx = canvas.getContext('2d');
+      ctx.scale(scale, scale);
+      ctx.drawImage(img, 0, 0, W, H);
+      const blob = await new Promise(res => canvas.toBlob(res, 'image/png'));
+      if (!blob) throw new Error('The browser could not encode the image.');
+      const a = document.createElement('a');
+      const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-');
+      a.href = URL.createObjectURL(blob);
+      a.download = `production-graph-${stamp}.png`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+      label.textContent = 'Saved';
+    } finally {
+      URL.revokeObjectURL(svgUrl);
+    }
+  } catch (err) {
+    console.error('[usage graph] PNG export failed', err);
+    label.textContent = 'Export failed';
+  } finally {
+    setTimeout(() => { label.textContent = prev; btn.disabled = false; }, 1600);
+  }
+}
+
+
+/* ── §7  COST VIEW ────────────────────────────────────────────── */
+
+const _uvCost = { per: 'minute', model: null };
+
+function renderUsageCost(host, model) {
+  _uvCost.model = model;
+  const per = _uvCost.per;
+  const cols = per === 'unit' ? model.sinks.filter(s => s.kind === 'product') : model.sinks;
+  const div = s => per === 'unit' ? s.rate : 1;
+  const facBySink = new Map(model.sinks.map(s => {
+    const m = usageFacilitiesFor(model, model.attr.get(s.id));
+    if (s.id === SINK_POWER) {
+      const banks = model.plan.facilityEffective.get('power_station_1') || 0;
+      if (banks > 1e-9) m.set('power_station_1', (m.get('power_station_1') || 0) + banks);
+    }
+    return [s.id, m];
+  }));
+  const raws = [...model.items.values()].filter(n => n.raw && n.supply > USAGE_EPS)
+    .sort((a, b) => rawOrderIndex(a.id) - rawOrderIndex(b.id) || b.supply - a.supply);
+  const facIds = [...new Set(model.sinks.flatMap(s => [...facBySink.get(s.id).keys()]))]
+    .sort((a, b) => (facilityTypeById[a]?.name || a).localeCompare(facilityTypeById[b]?.name || b));
+
+  const rawRows = raws.map(n => ({
+    label: `${uvIconHTML(model, n.id, 'uv-ico-s')}${_esc(uvNodeInfo(model, n.id).name)}`,
+    vals: cols.map(s => (model.attr.get(s.id).total.get(n.id) || 0) / div(s)),
+    kind: 'raw', extra: uvCapMeter(n.id, n.supply),
+  }));
+  const facRows = facIds.map(fid => ({
+    label: `${uvFacIconHTML(fid)}${_esc(facilityTypeById[fid]?.name || fid)}`,
+    vals: cols.map(s => (facBySink.get(s.id).get(fid) || 0) / div(s)),
+    kind: 'fac', fid,
+  }));
+  const powerVals = cols.map((s, i) => facRows.reduce((sum, r) => sum + r.vals[i] * (facilityTypeById[r.fid]?.power || 0), 0));
+
+  const fmtV = (v, kind) => {
+    if (!(v > 1e-9)) return '·';
+    if (kind === 'fac') return uvTrimZeros(per === 'unit' ? v.toFixed(3) : v.toFixed(2));
+    if (kind === 'pow') return uvPower(v);
+    return per === 'unit' && v < 10 ? v.toFixed(3) : uvRate(v);
+  };
+  const showTotal = per === 'minute';
+  const row = (label, vals, kind, extra = '') => {
+    const sum = vals.reduce((s, v) => s + v, 0);
+    const max = Math.max(...vals, 1e-9);
+    const split = showTotal && sum > 1e-9
+      ? `<span class="uv-split">${vals.map((v, i) => v > 1e-9 ? `<i style="width:${(v / sum * 100).toFixed(2)}%;background:${cols[i].color}"></i>` : '').join('')}</span>` : '';
+    return `<tr>
+      <th scope="row"><span class="uv-cname">${label}</span></th>
+      ${showTotal ? `<td class="uv-splitcol">${split}</td>` : ''}
+      ${vals.map((v, i) => `<td class="uv-cell${v > 1e-9 ? '' : ' zero'}" data-c="${i}" style="--c:${cols[i].color}"><span class="uv-num">${fmtV(v, kind)}</span>${showTotal && v > 1e-9 ? `<span class="uv-heat"><i style="width:${(v / max * 100).toFixed(0)}%"></i></span>` : ''}</td>`).join('')}
+      ${showTotal ? `<td class="uv-tot uv-num">${fmtV(sum, kind)}</td>` : ''}
+      <td class="uv-capcol">${extra}</td>
+    </tr>`;
+  };
+  const span = 2 + cols.length + (showTotal ? 2 : 0);
+  const group = text => `<tr class="uv-grp"><th scope="rowgroup" colspan="${span}">${text}</th></tr>`;
+
+  // Each output's headline — its share of the power and its buildings —
+  // sits in its own column header, so the summary and the matrix are one grid.
+  const totalPower = powerVals.reduce((a, b) => a + b, 0) || 1;
+  const colHead = (s, i) => {
+    const facCount = facRows.reduce((sum, r) => sum + r.vals[i] * div(s), 0);
+    const powerShare = per === 'minute' ? `${(powerVals[i] / totalPower * 100).toFixed(0)}% power · ` : '';
+    return `<th scope="col" class="uv-tcol" data-c="${i}" style="--c:${s.color}"><span class="uv-th">
+      <span class="uv-th-name">${uvIconHTML(model, s.id, 'uv-ico-s')}<span>${_esc(uvSinkName(model, s))}</span></span>
+      ${s.rate > 0 ? `<span class="uv-num">${uvRate(s.rate)}/min</span>` : ''}
+      <span class="uv-th-meta">${powerShare}${uvTrimZeros(facCount.toFixed(1))} bldg</span>
+    </span></th>`;
+  };
+
+  host.innerHTML = `<div class="uv-cost">
+    <div class="uv-viewbar">
+      <span class="uv-seg" role="group" aria-label="Cost basis">
+        <button type="button" data-cost-per="minute" aria-pressed="${per === 'minute'}">Per minute</button>
+        <button type="button" data-cost-per="unit" aria-pressed="${per === 'unit'}">Per 1/min of product</button>
+      </span>
+      <span class="uv-hint">Hover an output to isolate it. Byproducts are free; buildings are split by recipe activity, before packing.</span>
+    </div>
+    ${cols.length ? `<div class="uv-cscroll"><table class="uv-matrix">
+      <thead><tr><th scope="col"></th>${showTotal ? '<th scope="col" class="uv-splitcol">Split</th>' : ''}
+        ${cols.map(colHead).join('')}
+        ${showTotal ? '<th scope="col">Total</th>' : ''}<th scope="col">Cap</th></tr></thead>
+      <tbody>
+        ${rawRows.length ? group(`Raw materials${per === 'unit' ? ' · per 1/min of product' : ' · per minute'}`) + rawRows.map(r => row(r.label, r.vals, 'raw', r.extra)).join('') : ''}
+        ${facRows.length ? group('Buildings') + facRows.map(r => row(r.label, r.vals, 'fac')).join('') : ''}
+        ${group('Power')}${row('Power draw', powerVals, 'pow')}
+      </tbody>
+    </table></div>` : '<div class="empty-state">No products are being sold, so there is nothing to split per unit.</div>'}
+  </div>`;
+
+  host.querySelectorAll('[data-cost-per]').forEach(b => b.addEventListener('click', () => {
+    _uvCost.per = b.dataset.costPer;
+    renderUsageCost(host, _uvCost.model);
+  }));
+  const table = host.querySelector('.uv-matrix');
+  if (!table) return;
+  const focusCol = c => {
+    host.querySelector('.uv-cost').classList.toggle('col-focus', c != null);
+    host.querySelectorAll('[data-c]').forEach(el => el.classList.toggle('cf', el.dataset.c === c));
+  };
+  host.querySelectorAll('.uv-tcol').forEach(el => {
+    el.addEventListener('mouseenter', () => focusCol(el.dataset.c));
+    el.addEventListener('mouseleave', () => focusCol(null));
+  });
+}
+
+
+/* ── §7b  SUMMARY OVERVIEW ────────────────────────────────────────
+   The Summary tab beside and below the product table. Every figure is a
+   short fixed-width meter or a number — no row stretches a bar across the
+   pane — and balanced intermediates collapse to a count, since a flow that
+   nets to zero says nothing at this level (Tree and Graph show those).
+──────────────────────────────────────────────────────────────── */
+
+function uvOvSection(title, sub, body, extraClass = '') {
+  return `<section class="ov-sec ${extraClass}">
+    <header class="ov-head"><span class="panel-title">${title}</span>${sub ? `<span class="ov-sub">${sub}</span>` : ''}</header>
+    <div class="ov-body">${body}</div>
+  </section>`;
+}
+
+function uvOvRawHTML(plan) {
+  const ids = new Set(Object.keys(plan.rawUse || {}).filter(id => plan.rawUse[id] > 1e-9));
+  rawLimits.forEach(rl => { if (Number(rl.cap) > 0) ids.add(rl.matId); });
+  const rows = [...ids].sort((a, b) => rawOrderIndex(a) - rawOrderIndex(b)
+    || rawMaterialDisplayName(a).localeCompare(rawMaterialDisplayName(b)));
+  if (!rows.length) return '';
+  let atCap = 0;
+  const html = rows.map(id => {
+    const used = plan.rawUse?.[id] || 0;
+    const cap = uvRawCap(id);
+    const ratio = cap > 0 ? used / cap : null;
+    if (ratio != null && ratio >= 0.98) atCap++;
+    const state = ratio == null ? 'free' : ratio > 1 + 1e-6 ? 'over' : ratio >= 0.98 ? 'full' : ratio >= 0.85 ? 'near' : '';
+    const src = rawMaterialSourcesDB[id];
+    const pickup = src?.ratePerMinute > 0 && used > 1e-9 ? used / src.ratePerMinute : 0;
+    const name = rawMaterialDisplayName(id);
+    return `<div class="ov-raw ${state}${used > 1e-9 ? '' : ' idle'}">
+      ${itemIconHTML(id, 'uv-ico')}
+      <span class="ov-name">${_esc(name)}</span>
+      <span class="ov-meter">${ratio != null ? `<i style="width:${Math.min(100, ratio * 100).toFixed(1)}%"></i>` : ''}</span>
+      <span class="ov-val uv-num">${uvRate(used)}${cap != null ? `<span class="uv-muted">/${cap}</span>` : ''}</span>
+      <span class="ov-pick uv-num">${pickup ? `${uvFacIconHTML(src.facilityId)}×${uvCount(pickup)}` : ''}</span>
+    </div>`;
+  }).join('');
+  return uvOvSection('Raw materials', `${rows.length} used${atCap ? ` · <span class="uv-warn">${atCap} at cap</span>` : ''}`,
+    `<div class="ov-raw-grid">${html}</div>`);
+}
+
+function uvOvBuildingsHTML(plan) {
+  const facLimit = Object.fromEntries(facilityLimits.map(f => [f.gameFacilityId, f.cap]));
+  const fids = [...plan.facilityEffective.keys()].filter(fid => plan.facilityEffective.get(fid) > 1e-9)
+    .sort((a, b) => plan.facilityEffective.get(b) - plan.facilityEffective.get(a));
+  if (!fids.length) return '';
+  const html = fids.map(fid => {
+    const f = facilityTypeById[fid];
+    const effective = plan.facilityEffective.get(fid) || 0;
+    const physical = plan.facilityPhysical.get(fid) || 0;
+    const cap = facLimit[fid];
+    const over = cap != null && physical > cap + 1e-9;
+    const power = effective * (f?.power || 0);
+    // What the buildings are doing: one chip per packed bin (multi-recipe
+    // buildings) or per item they handle, each with its building count.
+    let chips = '';
+    const bins = plan.binsByFacility.get(fid) || [];
+    if ((f?.cacheSlots ?? 1) > 1 && bins.length) {
+      chips = bins.slice().sort((a, b) => b.buildingCount - a.buildingCount).map(bin => {
+        const items = bin.recipeIds.map(rid => {
+          const d = _recipeDisplayFlow(recipeById[rid] || _lastGraph?.recipeNodes?.get(rid), bin.active.get(rid) || 0);
+          return { id: d.itemId, rate: d.rate };
+        });
+        const tip = items.map(x => `${itemById[x.id]?.name || x.id} ${uvRate(x.rate)}/min`).join(' + ');
+        return `<span class="ov-chip bin" title="${_esc(tip)}"><b class="uv-num">×${bin.buildingCount}</b>${items.map(x => itemIconHTML(x.id, 'uv-ico-s')).join('')}</span>`;
+      }).join('');
+    } else {
+      chips = (plan.facilitySegments.get(fid) || []).slice().sort((a, b) => b.contrib - a.contrib).map(s => {
+        const verb = s.direction === 'source' ? 'picked up' : s.direction === 'power' ? 'burned' : s.direction === 'input' ? 'consumed' : 'made';
+        return `<span class="ov-chip" title="${_esc(itemById[s.itemId]?.name || s.itemId)} · ${uvRate(s.rate)}/min ${verb}">${itemIconHTML(s.itemId, 'uv-ico-s')}<b class="uv-num">${uvCount(s.contrib)}</b></span>`;
+      }).join('');
+    }
+    return `<div class="ov-bld${over ? ' over' : ''}">
+      <div class="ov-bld-head">
+        ${uvFacIconHTML(fid, 'uv-ico')}
+        <span class="ov-name">${_esc(f?.name || fid)}</span>
+        <span class="ov-val uv-num${over ? ' td-neg' : ''}" title="${roundUpFacilities ? `${uvTrimZeros(effective.toFixed(2))} by load` : `${physical} whole buildings`}">${roundUpFacilities ? physical : uvTrimZeros(effective.toFixed(2))}${cap != null ? `<span class="uv-muted">/${cap}</span>` : ''}</span>
+        <span class="ov-pow uv-num">${power > 0 ? uvPower(power) : ''}</span>
+      </div>
+      ${chips ? `<div class="ov-chips">${chips}</div>` : ''}
+    </div>`;
+  }).join('');
+  const total = fids.reduce((s, fid) => s + (roundUpFacilities ? plan.facilityPhysical.get(fid) || 0 : plan.facilityEffective.get(fid) || 0), 0);
+  return uvOvSection('Buildings', `${fids.length} types · ${roundUpFacilities ? total : uvTrimZeros(total.toFixed(1))} total · ${roundUpFacilities ? 'whole buildings' : 'by load'}`,
+    `<div class="ov-bld-grid">${html}</div>`);
+}
+
+function uvOvBalanceHTML(plan) {
+  const prodIds = new Set(production.map(p => p.id));
+  const batIds = new Set(powerBatteries.map(b => b.matId));
+  const surplus = [], short = [];
+  let balanced = 0;
+  Object.entries(plan.resourceFlows || {}).forEach(([id, f]) => {
+    if (prodIds.has(id) || batIds.has(id) || f.raw > 1e-9 || forcedRawSet.has(id)) return;
+    if (f.net > 1e-3) surplus.push([id, f.net]);
+    else if (f.net < -1e-3) short.push([id, f.net]);
+    else if (f.generated > 1e-9) balanced++;
+  });
+  const row = ([id, v], cls) => `<div class="ov-bal ${cls}">${itemIconHTML(id, 'uv-ico-s')}<span class="ov-name">${_esc(itemById[id]?.name || id)}</span><span class="uv-num">${v > 0 ? '+' : ''}${uvRate(v)}/min</span></div>`;
+  const body = (surplus.length || short.length)
+    ? `${short.sort((a, b) => a[1] - b[1]).map(r => row(r, 'short')).join('')}${surplus.sort((a, b) => b[1] - a[1]).map(r => row(r, 'surplus')).join('')}
+       <p class="ov-note">${balanced} other intermediate${balanced === 1 ? '' : 's'} used up exactly.</p>`
+    : `<p class="ov-note">All ${balanced} intermediates are used up exactly — nothing is left over.</p>`;
+  return uvOvSection('Balance', surplus.length ? `<span class="uv-warn">${surplus.length} surplus</span>` : 'no surplus', body);
+}
+
+function uvOvMetaHTML(plan) {
+  const meta = plan.metastorageImport;
+  if (!autoMetaTransfer && !meta) return '';
+  if (!meta) return uvOvSection('Metastorage', 'auto', '<p class="ov-note">No transfer would help this plan right now.</p>');
+  const item = itemById[meta.itemId];
+  const perDelivery = meta.ratePerMinute * (meta.cycleSeconds / 60);
+  return uvOvSection('Metastorage', 'auto', `<div class="ov-meta">
+      ${itemIconHTML(meta.itemId, 'uv-ico')}<span class="ov-name">${_esc(item?.name || meta.itemId)}</span>
+      <span class="uv-num">${uvRate(meta.ratePerMinute)}/min</span>
+    </div>
+    <p class="ov-note uv-num">${uvRate(perDelivery)} per delivery · ${uvRate(meta.ttvUsedPerMinute)} / ${uvRate(meta.ttvBudgetPerMinute)} TTV/min</p>`);
+}
+
+function renderUsageOverview(plan) {
+  const raw = document.getElementById('ov-raw');
+  const side = document.getElementById('ov-side');
+  const bld = document.getElementById('ov-bld');
+  if (!raw || !side || !bld) return;
+  if (!plan) {
+    raw.innerHTML = uvOvSection('Raw materials', '', '<p class="ov-note">Solve a production to see what it draws.</p>');
+    side.innerHTML = '';
+    bld.innerHTML = uvOvSection('Buildings', '', '<p class="ov-note">Solve a production to see its buildings.</p>');
+    return;
+  }
+  raw.innerHTML = uvOvRawHTML(plan) || uvOvSection('Raw materials', '', '<p class="ov-note">This plan draws no raw materials.</p>');
+  side.innerHTML = uvOvBalanceHTML(plan) + uvOvMetaHTML(plan);
+  bld.innerHTML = uvOvBuildingsHTML(plan) || uvOvSection('Buildings', '', '<p class="ov-note">This plan needs no buildings.</p>');
+}
+
+
+/* ── §8  DISPATCHER ───────────────────────────────────────────── */
+
+function renderUsagePanel(plan, incremental = false) {
+  renderUsageToolbar();
+  renderUsageKpis(plan);
+  const host = document.getElementById('usage-view');
+  const summary = document.getElementById('ws-summary');
+  if (!host) return;
+  const showSummary = usageView === 'summary';
+  if (usageView !== 'graph' && _ug.maxWrap) uvSetMax(_ug.maxWrap, false);
+  if (summary) summary.hidden = !showSummary;
+  host.hidden = showSummary;
+  if (showSummary) {
+    if (host.dataset.view) { host.innerHTML = ''; delete host.dataset.view; }
+    renderUsageOverview(plan);
+    return;
+  }
+  const model = buildUsageModel(plan);
+  if (!model) {
+    host.innerHTML = '<div class="empty-state">Solve a production to see usage</div>';
+    delete host.dataset.view;
+    return;
+  }
+  const fresh = host.dataset.view !== usageView;
+  if (fresh) { host.innerHTML = ''; host.dataset.view = usageView; }
+  if (usageView === 'tree') renderUsageTree(host, model, incremental && !fresh);
+  else if (usageView === 'graph') renderUsageGraph(host, model, incremental && !fresh);
+  else renderUsageCost(host, model);
+}

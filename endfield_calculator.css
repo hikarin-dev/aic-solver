@@ -19,7 +19,7 @@
   /* text — zinc scale */
   --text:  #fafafa;
   --text2: #a1a1aa;
-  --text3: #52525b;
+  --text3: #71717a;  /* muted, but still legible on black (zinc-500) */
 
   /* input sizing */
   --input-py-text: 0.375rem;
@@ -73,7 +73,10 @@ input[type=number]::-webkit-inner-spin-button,
 input[type=number]::-webkit-outer-spin-button { -webkit-appearance: none; margin: 0; }
 input[type=number] { -moz-appearance: textfield; font-family: ui-monospace, 'Cascadia Code', 'Fira Mono', monospace; font-variant-numeric: tabular-nums; }
 
-html { font-size: 18px; }
+/* Type grows with large screens: 18px up to ~1920 wide, ~20.5px at 2560, so
+   a 1440p window is not read at laptop scale. Narrower breakpoints below
+   step it down. */
+html { font-size: clamp(18px, 0.45vw + 9px, 21px); }
 
 body {
   font-family: 'Space Grotesk', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
@@ -93,9 +96,15 @@ body::before {
   transform: scale(1.03);
 }
 
+/* The app is a column: header, the active page, footer. On desktop it is
+   exactly one window tall and each page fills what the header and footer
+   leave (see WORKSPACE below); narrower screens scroll the page instead. */
 .app {
   width: 100%;
   box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
 }
 
 /* GLASS PANELS — shared backdrop blur for all surface elements */
@@ -120,7 +129,7 @@ header.top-nav {
   top: 0;
   z-index: 30;
   background: rgba(0,0,0,0.70);
-  padding: 1rem 1.5rem 0.875rem;
+  padding: 0.5rem 1rem;
   border-bottom: 1px solid var(--border);
   display: flex;
   align-items: center;
@@ -162,7 +171,7 @@ header.top-nav {
      image's own square corners sitting inside the rounded clip, so the radius
      had nothing to bite on -- or cropped it. Matching the box to the source
      ratio keeps the artwork whole and lets the radius round its real corners. */
-  height: 2.25rem;
+  height: 1.875rem;
   width: auto;
   aspect-ratio: 96 / 87;
   flex-shrink: 0;
@@ -234,56 +243,208 @@ header.top-nav {
   color: var(--text);
 }
 
-/* LAYOUT — fixed independent side pane plus centered document content */
+/* LAYOUT — one flush workspace, in the spirit of endfield-calc. The main tab is
+   the sidebar (inputs) and the main area (results) meeting at a single divider,
+   edge to edge between header and footer: no gutters, no floating cards.
+   Sections inside each are joined by hairline dividers. */
 .page-layout {
-  display: block;
-  min-height: calc(100vh - 5rem);
-  padding: 0 1rem;
+  display: grid;
+  grid-template-columns: 22rem minmax(0, 1fr);
+  min-height: 0;
 }
 
 .side-pane {
-  position: fixed;
-  top: var(--top-nav-height);
-  bottom: 0;
-  left: 1rem;
-  padding-top: 1rem;
-  padding-right: 0.375rem;
-  /* Room to scroll the last panel out from behind the footer, which now paints
-     over the pane's bottom edge. */
-  padding-bottom: 2.5rem;
-  width: 22rem;
+  position: relative;
+  min-height: 0;
   display: flex;
   flex-direction: column;
-  gap: 0.75rem;
-  z-index: 5;
-  transition: transform 0.25s ease;
+  /* opaque: the page's background art must not show behind data */
+  background: #09090b;
+  border-right: 1px solid var(--border);
   overflow-y: auto;
-  max-height: none;
-  padding-bottom: 1.25rem;
   overscroll-behavior: contain;
+  transition: transform 0.25s ease;
 }
-/* prevent flex from squashing panels — side-pane scrolls instead */
+/* prevent flex from squashing sections — the box scrolls instead */
 .side-pane > * { flex-shrink: 0; }
+
+/* Sections of the sidebar box: no card chrome of their own, one divider each. */
+.side-pane > .panel {
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+  background: transparent;
+}
+.side-pane > .panel > .panel-head { background: transparent; border-bottom-color: var(--border-inner); }
+.side-pane > .panel.collapsed > .panel-head { border-bottom-color: transparent; }
 
 /* DESKTOP — user hid the side pane via the toggle */
 .app.side-collapsed .side-pane { display: none; }
-.app.side-collapsed #page-main .body-area { margin-left: 0; }
+.app.side-collapsed #page-main .page-layout { grid-template-columns: minmax(0, 1fr); }
 
-/* main body area: flex-1 sibling of side-pane that centers content and shrinks without overlapping */
 .body-area {
-  padding-top: 1rem;
-  padding-bottom: 10.25rem;
-  flex: 1 1 0%;
   min-width: 0;
+  min-height: 0;
   display: flex;
   flex-direction: column;
-  align-items: safe center;
-  gap: 0.75rem;
 }
-#page-main .body-area { margin-left: 23rem; }
 /* let wraps shrink below their content's min-content so the inner scrollable
    container (.sum-grid-scroll) handles the overflow with its own thin scrollbar */
 .body-area > * { min-width: 0; }
+
+/* The main area, top to bottom: the tab bar (views + actions), the stats bar
+   (money, buildings, power — visible on every tab), then the active tab's pane,
+   which takes every pixel left. */
+#page-main .body-area {
+  background: #09090b;
+  overflow: hidden;
+}
+.ws-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem 0.75rem;
+  padding: 0.5rem 0.75rem;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-raised);
+  flex-shrink: 0;
+}
+.ws-bar > .usage-toolbar { flex: 0 0 auto; }
+.ws-stats {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: stretch;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 0.25rem 1.5rem;
+  min-width: 0;
+}
+.ws-bar-end { margin-left: auto; display: inline-flex; align-items: center; gap: 0.75rem; flex-wrap: wrap; }
+.ws-stat { display: flex; flex-direction: column; gap: 0.0625rem; min-width: 0; }
+.ws-stat > span { font-size: 0.625rem; font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase; color: var(--text3); white-space: nowrap; }
+.ws-stat > strong { font-size: 0.875rem; font-weight: 500; color: var(--text); white-space: nowrap; }
+.ws-stat > strong.td-pos { color: var(--positive); }
+.ws-stat > strong.td-neg { color: var(--danger); }
+.ws-stat-sep { width: 1px; background: var(--border); align-self: stretch; }
+/* Not enough width for one line: the numbers take a row of their own. */
+@media (max-width: 1800px) {
+  .ws-stats { order: 3; flex-basis: 100%; justify-content: flex-start; padding-top: 0.375rem; border-top: 1px solid var(--border-inner); }
+}
+.ws-pane { min-width: 0; }
+/* SUMMARY TAB — a grid that fills the pane. The 1px gaps over a border-coloured
+   background are the dividers, so every section meets its neighbours on one
+   hairline and the last row stretches to the bottom edge.
+     wide:    products | raw | side      medium:  products | raw
+              bld      | bld | bld                products | side
+                                                  bld      | bld          */
+.ws-overview {
+  display: grid;
+  gap: 1px;
+  background: var(--border);
+  grid-template-columns: minmax(0, var(--main-window-width)) minmax(0, 1fr) minmax(0, 22rem);
+  grid-template-rows: auto 1fr;
+  grid-template-areas: "prod raw side" "bld bld bld";
+  align-content: stretch;
+}
+.ov-area { background: #09090b; min-width: 0; }
+.ov-a-products { grid-area: prod; }
+.ov-a-raw { grid-area: raw; }
+.ov-a-side { grid-area: side; }
+.ov-a-bld { grid-area: bld; }
+.ov-sec { min-width: 0; }
+.ov-a-side > .ov-sec + .ov-sec { border-top: 1px solid var(--border); }
+/* The summary grid stretches to its column here, whatever width
+   renderSummaryTable asked for. */
+.ov-a-products .production-summary-wrap { max-width: none !important; }
+@media (max-width: 1800px) {
+  .ws-overview {
+    grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+    grid-template-rows: auto auto 1fr;
+    grid-template-areas: "prod raw" "prod side" "bld bld";
+  }
+}
+@media (max-width: 900px) {
+  .ws-overview {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: none;
+    grid-template-areas: "prod" "raw" "side" "bld";
+  }
+}
+.ov-head { display: flex; align-items: baseline; gap: 0.75rem; padding: 0.625rem 0.875rem 0.375rem; }
+.ov-sub { font-size: 0.6875rem; color: var(--text3); }
+.ov-body { padding: 0 0.875rem 0.75rem; }
+.ov-note { margin: 0.375rem 0 0; font-size: 0.6875rem; color: var(--text3); }
+.ov-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ov-sec .production-summary-wrap {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+/* Raw materials: a grid of short rows — name, a fixed-width meter against the
+   cap, used/cap, and the pickup buildings it takes. */
+.ov-raw-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 30rem), 1fr)); gap: 0.125rem 1.5rem; }
+.ov-raw {
+  display: grid;
+  /* packed left: the meter sits right after the name, not across the pane */
+  grid-template-columns: auto minmax(0, 11rem) 5rem 5.75rem 4rem;
+  justify-content: start;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 1.875rem;
+  font-size: 0.75rem;
+  border-bottom: 1px solid var(--border-inner);
+}
+.ov-raw.idle { opacity: 0.5; }
+.ov-meter { height: 0.3125rem; border-radius: 3px; background: var(--bg-raised); overflow: hidden; }
+.ov-meter i { display: block; height: 100%; background: var(--positive); border-radius: 3px; }
+.ov-raw.near .ov-meter i { background: #fbbf24; }
+.ov-raw.full .ov-meter i, .ov-raw.over .ov-meter i { background: var(--danger); }
+.ov-raw.over .ov-val { color: var(--danger); }
+.ov-raw.free .ov-meter { background: repeating-linear-gradient(90deg, var(--bg-raised) 0 3px, transparent 3px 6px); }
+.ov-val { text-align: right; white-space: nowrap; }
+.ov-pick { display: inline-flex; align-items: center; justify-content: flex-end; gap: 0.1875rem; color: var(--text2); font-size: 0.6875rem; white-space: nowrap; }
+
+/* Buildings: a grid of compact entries; what each building type is doing
+   shows as icon chips with their building counts, never as a long bar. */
+.ov-bld-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 17rem), 1fr)); gap: 0.5rem; }
+.ov-bld {
+  min-width: 0;
+  padding: 0.5rem 0.625rem;
+  background: var(--bg-inset);
+  border: 1px solid var(--border);
+  border-radius: 0.3125rem;
+}
+.ov-bld.over { border-color: color-mix(in srgb, var(--danger) 55%, var(--border)); }
+.ov-bld.over .ov-bld-head .ov-name { color: var(--danger); }
+.ov-bld-head { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; align-items: center; gap: 0.5rem; font-size: 0.75rem; }
+.ov-bld-head .ov-val { font-weight: 600; color: var(--text); }
+.ov-pow { text-align: right; color: var(--text2); font-size: 0.6875rem; min-width: 3.5rem; }
+.ov-chips { display: flex; flex-wrap: wrap; gap: 0.25rem; margin: 0.375rem 0 0 1.75rem; }
+.ov-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.1875rem;
+  padding: 0.0625rem 0.3125rem 0.0625rem 0.1875rem;
+  border-radius: 0.1875rem;
+  background: var(--bg-inset);
+  border: 1px solid var(--border-inner);
+  font-size: 0.6875rem;
+  color: var(--text2);
+}
+.ov-chip b { font-weight: 500; color: var(--text); }
+.ov-bld .ov-chip { background: #18181b; border-color: var(--border); }
+.ov-chip.bin { padding-left: 0.3125rem; }
+.ov-chip.bin b { margin-right: 0.125rem; }
+
+/* Balance and Metastorage (left column). */
+.ov-bal, .ov-meta { display: flex; align-items: center; gap: 0.4375rem; min-height: 1.625rem; font-size: 0.75rem; }
+.ov-bal .ov-name, .ov-meta .ov-name { flex: 1; }
+.ov-bal.surplus .uv-num { color: #fbbf24; }
+.ov-bal.short .uv-num { color: var(--danger); }
+
 
 /* low-profile horizontal scroll for the production summary grid when the grid
    can't shrink any further. Used on both main tab (#summary-body) and saved cards. */
@@ -291,48 +452,126 @@ header.top-nav {
   overflow-x: auto;
 }
 
-/* ─── Thin rectangular scrollbars for all inner scroll containers ─── */
-.sum-grid-scroll,
-.mat-search-dropdown {
-  scrollbar-width: thin;
-  scrollbar-color: var(--border2) transparent;
+/* ─── SCROLLBARS — one style for every scroll container on the site ───
+   A slim rounded thumb on a clear track, no arrow buttons. Chromium ignores
+   ::-webkit-scrollbar on any element where scrollbar-width or the inherited
+   scrollbar-color applies, so those standard properties are set only for
+   browsers without ::-webkit-scrollbar (Firefox) and nowhere else. */
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
+::-webkit-scrollbar-thumb {
+  background-color: var(--border2);
+  border: 2px solid transparent;
+  border-radius: 8px;
+  background-clip: padding-box;
 }
-.sum-grid-scroll::-webkit-scrollbar,
-.mat-search-dropdown::-webkit-scrollbar { width: 4px; height: 4px; }
-.sum-grid-scroll::-webkit-scrollbar-track,
-.mat-search-dropdown::-webkit-scrollbar-track { background: transparent; }
-.sum-grid-scroll::-webkit-scrollbar-thumb,
-.mat-search-dropdown::-webkit-scrollbar-thumb { background: var(--border2); border-radius: 0; }
-.sum-grid-scroll::-webkit-scrollbar-thumb:hover,
-.mat-search-dropdown::-webkit-scrollbar-thumb:hover { background: var(--text3); }
-.sum-grid-scroll::-webkit-scrollbar-button,
-.mat-search-dropdown::-webkit-scrollbar-button { display: none; }
-
-/* Side pane scrollbar — hidden until hover */
-.side-pane {
-  scrollbar-width: thin;
-  scrollbar-color: transparent transparent;
+::-webkit-scrollbar-thumb:hover { background-color: var(--text3); }
+::-webkit-scrollbar-button { display: none; width: 0; height: 0; }
+@supports not selector(::-webkit-scrollbar) {
+  * { scrollbar-width: thin; scrollbar-color: var(--border2) transparent; }
 }
-.side-pane:hover { scrollbar-color: var(--border2) transparent; }
-.side-pane::-webkit-scrollbar { width: 4px; }
-.side-pane::-webkit-scrollbar-track { background: transparent; }
-.side-pane::-webkit-scrollbar-button { display: none; }
-.side-pane::-webkit-scrollbar-thumb { background: transparent; border-radius: 0; transition: background 0.15s; }
-.side-pane:hover::-webkit-scrollbar-thumb { background: var(--border2); }
-.side-pane:hover::-webkit-scrollbar-thumb:hover { background: var(--text3); }
+/* The sidebar's thumb stays out of the way until the pointer is over it. */
+.side-pane::-webkit-scrollbar-thumb { background-color: transparent; }
+.side-pane:hover::-webkit-scrollbar-thumb { background-color: var(--border2); }
 
-/* standalone variant for tabs without a side pane */
-.body-area.standalone {
-  width: 100%;
+/* DIALOGS — Prices, Recipes and Saved open over the workspace (switchTab).
+   A fixed-size panel, so the list never jumps while you filter it: the head
+   (title, controls, close) stays put and only .modal-body scrolls. */
+.page.modal {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  padding: 3vh 3vw;
+  background: rgba(0, 0, 0, 0.62);
+  backdrop-filter: blur(3px);
+  -webkit-backdrop-filter: blur(3px);
+}
+.page.modal.open { display: flex; }
+.page.modal > .body-area.standalone {
+  width: min(76rem, 100%);
+  height: min(52rem, 100%);
+  display: flex;
+  flex-direction: column;
+  background: #0c0c0e;
+  border: 1px solid var(--border2);
+  border-radius: 0.5rem;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.65);
+  overflow: hidden;
+}
+/* Prices and Saved size to their content (up to the window); Recipes keeps a
+   fixed height so its long list doesn't jump while you filter it. */
+#page-prices.modal > .body-area.standalone,
+#page-saved.modal > .body-area.standalone { height: auto; max-height: 100%; }
+#page-saved.modal > .body-area.standalone { width: min(56rem, 100%); }
+/* Prices: a grid of name / price pairs rather than one long column. */
+#price-config-list.result-table-wrap {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(17rem, 1fr));
+  gap: 0 1.75rem;
+  padding: 0.5rem 1rem 0.75rem;
+}
+#price-config-list > .empty-state { grid-column: 1 / -1; }
+.page.modal .mat-page-head {
   flex: none;
-  min-height: calc(100vh - 5rem);
-  padding: 0 1.5rem 5rem;
+  position: relative;
+  padding: 0.625rem 3rem 0.625rem 1rem;
+  background: var(--bg-raised);
+  border-bottom: 1px solid var(--border);
 }
-.body-area.materials-area {
-  align-items: stretch;
-  max-width: 72rem;
-  margin: 0 auto;
+.modal-close {
+  position: absolute;
+  top: 50%;
+  right: 0.625rem;
+  transform: translateY(-50%);
+  width: 1.75rem;
+  height: 1.75rem;
+  display: grid;
+  place-items: center;
+  border: 1px solid transparent;
+  border-radius: 0.25rem;
+  background: transparent;
+  color: var(--text2);
+  font-size: 0.875rem;
+  cursor: pointer;
 }
+.modal-close:hover { color: var(--text); border-color: var(--border2); background: var(--bg-inset); }
+.modal-close:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.modal-body { flex: 1; min-height: 0; overflow-y: auto; }
+.page.modal > .body-area:focus { outline: none; }
+.modal-body > .result-table-wrap {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+.modal-body > .saved-list { padding: 1rem; }
+body.modal-open { overflow: hidden; }
+
+/* Header buttons that open the dialogs. */
+.top-actions { margin-left: auto; display: flex; gap: 0.25rem; }
+.top-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  padding: 0.3125rem 0.625rem;
+  border: 1px solid var(--border);
+  border-radius: 0.3125rem;
+  background: var(--bg-panel);
+  color: var(--text2);
+  font: inherit;
+  font-size: 0.75rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: color 0.12s, border-color 0.12s, background 0.12s;
+}
+.top-btn:hover { color: var(--text); border-color: var(--border2); }
+.top-btn.active { color: var(--accent-fg); background: var(--accent); border-color: var(--accent); }
+.top-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.top-btn svg, .top-btn i { width: 0.875rem; height: 0.875rem; }
 
 /* legacy aliases — kept for any stale references */
 .main-grid { display: contents; }
@@ -369,6 +608,33 @@ header.top-nav {
 }
 
 .panel-title.purple { color: var(--text); }
+
+/* Section labels inside the workspace boxes: small caps with an accent tick,
+   so a section reads as part of its box rather than a card of its own. */
+.side-pane .panel-title,
+#page-main .body-area .panel-title,
+.mat-page-head .panel-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4375rem;
+  flex: 0 0 auto;
+  font-size: 0.625rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text2);
+}
+.side-pane .panel-title::before,
+#page-main .body-area .panel-title::before,
+.mat-page-head .panel-title::before {
+  content: '';
+  width: 2px;
+  height: 0.75rem;
+  border-radius: 1px;
+  background: var(--accent);
+}
+.side-pane .panel-head > .panel-title,
+#page-main .body-area .panel-head > .panel-title { margin-right: auto; }
 
 /* Box hugs the chevron rather than framing it: no border and no padding, so the
    glyph itself lands on the header's padding edge. The whole .panel-head is
@@ -706,7 +972,7 @@ header.top-nav {
   min-width: 0;
 }
 .prod-option-label {
-  font-size: 0.625rem;
+  font-size: 0.6875rem;
   color: var(--text2);
   white-space: nowrap;
 }
@@ -837,7 +1103,6 @@ header.top-nav {
 .icon-btn.del:hover { border-color: transparent; color: var(--danger); background: rgba(248,113,113,.12); }
 .icon-btn.infeasible { border-color: var(--danger); color: var(--danger); background: rgba(248,113,113,.1); }
 .prod-slider.infeasible { accent-color: var(--danger); }
-.snap-card .panel-head .icon-btn:hover { background: rgba(0,0,0,0.15); border-color: rgba(0,0,0,0.3); color: var(--accent-fg); }
 
 /* KPIs */
 .kpi-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 0.5rem; }
@@ -889,14 +1154,6 @@ header.top-nav {
   width: 100%;
   max-width: var(--main-window-width);
 }
-.usage-results-wrap {
-  width: 100%;
-  max-width: var(--main-window-width);
-  min-width: 0;
-}
-.usage-results-wrap > .panel-body { min-width: 0; }
-
-.usage-results-head { cursor: default; }
 .open-calc-actions {
   min-width: 0;
   flex: 0 1 auto;
@@ -945,13 +1202,11 @@ header.top-nav {
   stroke-linejoin: round;
 }
 
-@media (max-width: 420px) {
-  .open-calc-btn span { display: none; }
-  .open-calc-btn {
-    width: 1.75rem;
-    height: 1.75rem;
-    padding: 0;
-  }
+/* Narrow screens: short labels ("Calc", "Lab") rather than two identical icons. */
+.open-calc-btn .lbl-short { display: none; }
+@media (max-width: 768px) {
+  .open-calc-btn .lbl-long { display: none; }
+  .open-calc-btn .lbl-short { display: inline; }
 }
 
 /* SUMMARY FIXED COLUMN METRICS (kept in sync with renderSummaryTable JS) */
@@ -1048,7 +1303,7 @@ tr:hover td { background: rgba(255,255,255,.02); }
 }
 .outpost-input {
   min-width: 0;
-  width: 6rem;
+  width: 7.5rem;
   color: inherit;
   background: transparent;
   border: 1px solid #27272a;
@@ -1074,22 +1329,50 @@ tr:hover td { background: rgba(255,255,255,.02); }
   letter-spacing: 0.01em;
 }
 .btn-save-snapshot:hover, .btn-load-snapshot:hover { filter: brightness(1.15); }
+/* A secondary action beside a primary one (e.g. Disable all next to Enable all). */
+.btn-load-snapshot.btn-quiet { background: transparent; color: var(--text2); box-shadow: inset 0 0 0 1px var(--border2); }
+.btn-load-snapshot.btn-quiet:hover { color: var(--text); filter: none; }
+/* Empty sidebar sections: one compact hint line, not a padded block. */
+.side-pane .empty-state { padding: 0.25rem 0.125rem 0.375rem; text-align: left; font-size: 0.6875rem; color: var(--text3); }
 
-/* SAVED PRODUCTIONS TAB — flex-wrap: cards sit side-by-side until they'd shrink
-   below min-width, then wrap to the next row */
-.saved-list {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 1rem;
-  padding: 1rem 0;
-  align-items: flex-start;
-  justify-content: center;
-  width: 100%;
-  margin: 0 auto;
+/* SAVED PRODUCTIONS — one compact row per snapshot (newest first); a row
+   expands to its full product table. */
+.saved-list { display: flex; flex-direction: column; }
+.modal-body > .saved-list { padding: 0; }
+.snap-row { border-bottom: 1px solid var(--border-inner); }
+.snap-row > summary {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto auto auto auto;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.5rem 1rem;
+  cursor: pointer;
+  list-style: none;
+  font-size: 0.75rem;
 }
-.snap-card {
-  flex: 0 1 740px;
-  min-width: 500px;
+.snap-row > summary::-webkit-details-marker { display: none; }
+.snap-row > summary:hover { background: var(--bg-inset); }
+.snap-row > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.snap-caret { width: 0.875rem; height: 0.875rem; color: var(--text3); transition: transform 0.12s; }
+.snap-row[open] .snap-caret { transform: rotate(90deg); }
+.snap-name { font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.snap-when { color: var(--text3); font-size: 0.6875rem; white-space: nowrap; }
+.snap-icons { display: inline-flex; align-items: center; gap: 0.125rem; }
+.snap-ico { width: 1.125rem; height: 1.125rem; object-fit: contain; }
+.snap-more { font-size: 0.625rem; color: var(--text3); margin-left: 0.125rem; }
+.snap-net { font-family: ui-monospace, 'Cascadia Code', 'Fira Mono', monospace; font-variant-numeric: tabular-nums; white-space: nowrap; text-align: right; min-width: 7rem; }
+.snap-net small { color: var(--text3); font-size: 0.625rem; margin-left: 0.125rem; }
+.snap-legacy { font-size: 0.625rem; color: var(--text3); }
+.snap-del {
+  display: grid; place-items: center; width: 1.75rem; height: 1.75rem; padding: 0;
+  background: transparent; border: 1px solid transparent; border-radius: 0.25rem; color: var(--text3); cursor: pointer;
+}
+.snap-del:hover { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 40%, transparent); }
+.snap-del svg { width: 0.875rem; height: 0.875rem; }
+.snap-row > .sum-grid-scroll { padding: 0 1rem 0.75rem 2.6rem; }
+@media (max-width: 640px) {
+  .snap-row > summary { grid-template-columns: auto minmax(0, 1fr) auto auto; }
+  .snap-when, .snap-icons { display: none; }
 }
 
 .badge {
@@ -1105,288 +1388,12 @@ tr:hover td { background: rgba(255,255,255,.02); }
 .badge-opt    { background: rgba(90,158,114,.1);  color: var(--positive); border: 1px solid rgba(90,158,114,.2); }
 .badge-fac    { background: rgba(122,158,192,.1); color: var(--facility); border: 1px solid rgba(122,158,192,.2); font-size: 0.5625rem; }
 
-/* RESOURCE BARS */
-.usage-kpis {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(7rem, 1fr));
-  gap: 0.45rem;
-  margin-bottom: 0.65rem;
-}
-.usage-kpi {
-  display: flex;
-  flex-direction: column;
-  gap: 0.1rem;
-  padding: 0.45rem 0.55rem;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--bg3);
-}
-.usage-kpi span { color: var(--text3); font-size: 0.625rem; text-transform: uppercase; font-weight: 600; }
-.usage-kpi strong { color: var(--text1); font-size: 0.875rem; font-variant-numeric: tabular-nums; }
-.usage-section-title {
-  margin-top: 0.6rem;
-  padding-bottom: 0.25rem;
-  border-bottom: 1px solid var(--border);
-  color: var(--text2);
-  font-size: 0.6875rem;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-}
-.facility-section-title {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-}
-.usage-header-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.375rem;
-  margin-left: auto;
-  color: var(--text2);
-  font-size: 0.625rem;
-  font-weight: 500;
-  letter-spacing: 0;
-  text-transform: none;
-  white-space: nowrap;
-}
-.usage-resource-group,
-.facility-usage-section {
-  min-width: 0;
-  margin-top: 0.65rem;
-  padding: 0 0.55rem 0.45rem;
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: color-mix(in srgb, var(--bg3) 58%, transparent);
-}
-.usage-resource-group .usage-section-title,
-.facility-usage-section .usage-section-title {
-  margin-top: 0;
-  padding-top: 0.45rem;
-}
-.raw-resource-group { border-color: color-mix(in srgb, #60a5fa 30%, var(--border)); }
-.meta-resource-group {
-  border-color: rgba(167,139,250,.32);
-  background: rgba(167,139,250,.035);
-}
-/* Raw materials, Meta transfer and Intermediate materials only line up if all
-   three reserve the same scrollbar gutter. Only Intermediate ever scrolls, so
-   reserving on it alone pushed its bars and figures out of line with the other
-   two. `stable` reserves it whether or not the section scrolls, and only on the
-   inline-end side, so the rows still start flush at the card's own padding.
-   The negative margin lets the track sit out in that padding rather than
-   stealing width from the rows; padding-right buys back the gap that keeps the
-   figures off it. All three carry both so their columns stay in line. */
-.usage-resource-group > .res-bar-grid,
-.intermediate-resource-scroll {
-  min-width: 0;
-  margin-right: -0.55rem;
-  padding-right: 0.5rem;
-  overflow: auto;
-  scrollbar-width: thin;
-  scrollbar-gutter: stable;
-  scrollbar-color: transparent transparent;
-}
-/* Scrollbar hidden until hover, like .side-pane. The gutter above is reserved
-   in both states, so revealing the thumb never reflows the rows. */
-.intermediate-resource-scroll {
-  max-height: min(20rem, 42vh);
-  overscroll-behavior: contain;
-}
-.intermediate-resource-scroll:hover { scrollbar-color: var(--border2) transparent; }
-.intermediate-resource-scroll::-webkit-scrollbar { width: 4px; height: 4px; }
-.intermediate-resource-scroll::-webkit-scrollbar-track { background: transparent; }
-.intermediate-resource-scroll::-webkit-scrollbar-button { display: none; }
-.intermediate-resource-scroll::-webkit-scrollbar-thumb {
-  background: transparent;
-  transition: background 0.15s;
-}
-.intermediate-resource-scroll:hover::-webkit-scrollbar-thumb { background: var(--border2); }
-.intermediate-resource-scroll:hover::-webkit-scrollbar-thumb:hover { background: var(--text3); }
-.meta-transfer-row {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 0.35rem;
-  /* Clear the section title's underline. Butted straight against it, the
-     title's straight border showed through either side of this row's rounded
-     top corners as a stray stub of line. */
-  margin-top: 0.35rem;
-  padding: 0.45rem 0.55rem;
-  border: 1px solid rgba(167,139,250,.35);
-  border-radius: 6px;
-  background: rgba(167,139,250,.08);
-  color: var(--text2);
-  font-size: 0.6875rem;
-}
-.meta-transfer-row strong { color: var(--text1); }
-.meta-transfer-label { color: #a78bfa; font-weight: 700; margin-right: 0.15rem; }
-.res-bar-grid {
-  display: grid;
-  grid-template-columns: auto 1fr auto;
-  align-items: center;
-  gap: 0.25rem 0.5rem;
-  padding: 0.25rem 0;
-}
-.res-bar-row { display: contents; }
-
-.res-bar-label {
-  font-size: 0.6875rem;
-  font-weight: 600;
-  color: var(--text1);
-  min-width: 6.875rem;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.res-bar-label.fac { color: var(--text2); }
-.res-bar-label em {
-  display: inline-block;
-  margin-left: 0.25rem;
-  padding: 0.02rem 0.2rem;
-  border-radius: 3px;
-  background: rgba(96,165,250,.12);
-  color: #60a5fa;
-  font-size: 0.5rem;
-  font-style: normal;
-  text-transform: uppercase;
-}
-.res-bar-label em.meta { background: rgba(167,139,250,.13); color: #a78bfa; }
-
-.res-bar-track {
-  flex: 1;
-  height: 8px;
-  background: var(--bg3);
-  border-radius: 4px;
-  overflow: hidden;
-}
-.res-bar-fill { height: 100%; border-radius: 3px; transition: width 0.4s ease; }
-
-.res-flow-track {
-  display: grid;
-  grid-template-rows: 1fr 1fr;
-  gap: 2px;
-  height: 12px;
-  min-width: 6rem;
-}
-.res-flow-half { display: flex; overflow: hidden; border-radius: 2px; background: var(--bg3); }
-.res-flow-half > span { display: block; height: 100%; transition: width 0.18s linear; }
-.res-flow-local { background: #60a5fa; }
-.res-flow-import { background: #a78bfa; }
-.res-flow-consumed { background: #f97316; }
-
-.bar-ok   { background: var(--positive); }
-.bar-warn { background: var(--accent); }
-.bar-over { background: var(--danger); }
-.bar-fac  { background: var(--positive); }
-
-.res-bar-nums {
-  font-size: 0.6875rem;
-  font-variant-numeric: tabular-nums;
-  color: var(--text2);
-  min-width: 5rem;
-  text-align: right;
-}
-
-.fac-seg-track { display: flex; overflow: hidden; border-radius: 4px; background: var(--bg-raised); height: 8px; width: 100%; }
-.fac-seg { height: 100%; transition: width 0.4s ease; }
-.fac-seg-empty { height: 100%; }
-.fac-seg-legend-row { display: flex; flex-wrap: wrap; gap: 0.5rem; padding: 0.125rem 0 0.375rem 0; margin-left: calc(7rem + 0.5rem); }
-.fac-seg-legend { display: flex; align-items: center; gap: 0.25rem; font-size: 0.625rem; color: var(--text2); }
-.fac-seg-dot { width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; }
-
-/* Per-bin rows: one row per co-location group (recipes sharing one building),
-   shown as the output-item icons grouped together, color-coded + sized by rate. */
-.fac-bins { display: flex; flex-direction: column; gap: 0.25rem; }
-.fac-bin-row { display: flex; align-items: center; gap: 0.4rem; }
-.fac-bin-count { font-size: 0.6875rem; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--text1); flex-shrink: 0; min-width: 1.7rem; text-align: right; }
-.fac-bin-track { display: flex; overflow: hidden; border-radius: 4px; height: 18px; flex: 1; gap: 1px; }
-.fac-bin-seg { height: 100%; display: flex; align-items: center; justify-content: center; min-width: 0; background: var(--bg-raised); border-bottom: 2px solid; }
-.fac-bin-seg img { height: 13px; width: 13px; object-fit: contain; flex-shrink: 0; }
-
-/* FACILITY GRID */
-.fac-grid {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 0.5rem;
-  margin-top: 0.5rem;
-  min-width: 0;
-}
-.fac-card {
-  background: var(--bg3);
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  padding: 0.5rem 0.625rem 0.5rem;
-  display: flex;
-  flex-direction: column;
-  gap: 0.4rem;
-  min-width: 0;
-}
-.fac-card-header {
-  display: flex;
-  align-items: center;
-  gap: 0.3rem;
-  min-width: 0;
-}
-.fac-card-name {
-  font-size: 0.6875rem;
-  font-weight: 600;
-  color: var(--text1);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  flex: 1;
-}
-.fac-card-count {
-  font-size: 0.6875rem;
-  font-variant-numeric: tabular-nums;
-  color: var(--text2);
-  white-space: nowrap;
-  flex-shrink: 0;
-}
-.fac-card-count.td-neg { color: var(--danger); }
-.fac-card-over { border-color: color-mix(in srgb, var(--danger) 55%, var(--border)); }
-.fac-card-meta {
-  display: flex;
-  justify-content: space-between;
-  gap: 0.5rem;
-  color: var(--text3);
-  font-size: 0.5625rem;
-  font-variant-numeric: tabular-nums;
-  text-transform: uppercase;
-}
-.fac-card-legend {
-  display: flex;
-  flex-direction: column;
-  gap: 0.2rem;
-}
-
-/* FACILITY SEGMENT TOOLTIP */
-#fac-tooltip {
-  position: fixed;
-  z-index: 9999;
-  pointer-events: none;
-  background: #111113;
-  border: 1px solid var(--border2);
-  border-radius: 5px;
-  padding: 0.25rem 0.5rem;
-  font-size: 0.6875rem;
-  color: var(--text);
-  white-space: nowrap;
-  box-shadow: 0 2px 8px rgba(0,0,0,0.5);
-  display: none;
-}
-
-@media (max-width: 700px) {
-  .usage-kpis { grid-template-columns: repeat(2, minmax(7rem, 1fr)); }
-  .resource-flow-grid { grid-template-columns: minmax(7rem, 1fr) minmax(5rem, 1.2fr) auto; }
-  .res-bar-nums { min-width: 0; }
-}
 
 /* SOLVER LOG */
 #solver-log {
-  border: 1px solid var(--border);
-  border-radius: 0.375rem;
+  /* last section of the sidebar box, pinned to its bottom */
+  margin-top: auto;
+  border-top: 1px solid var(--border);
   background: #111113;
   font-family: 'Courier New', Courier, monospace;
   font-size: 0.625rem;
@@ -1475,7 +1482,8 @@ tr:hover td { background: rgba(255,255,255,.02); }
 
 /* PAGE SYSTEM */
 .page { display: none; }
-.page.active { display: block; }
+.page.active { display: flex; flex-direction: column; flex: 1 0 auto; }
+.page.active > .page-layout { flex: 1; }
 
 /* ADD-FAC-PRODUCT ROW */
 .add-fac-prod-row { display: flex; gap: 0.3125rem; align-items: center; flex-wrap: wrap; margin-top: 0.25rem; }
@@ -1772,7 +1780,6 @@ tr:hover td { background: rgba(255,255,255,.02); }
   flex-wrap: wrap;
 }
 
-#price-config-list.result-table-wrap { padding: 0.25rem 0.625rem; }
 
 /* Price profile switcher — the header's tab strip, minus its push to the right */
 .tabs.price-profiles { margin-left: 0; }
@@ -1839,38 +1846,33 @@ tr:hover td { background: rgba(255,255,255,.02); }
 @media (max-width: 1100px) {
   html { font-size: 16px; }
 
-  /* pull side-pane out of the flex flow as a fixed overlay, hidden off-canvas */
+  /* pull side-pane out of the grid as a fixed overlay, hidden off-canvas */
   .side-pane {
     position: fixed;
     top: var(--top-nav-height);
+    bottom: 0;
     left: 0;
-    width: min(22rem, 88vw);
-    max-width: 88vw;
-    height: auto;
+    width: min(24rem, 92vw);
+    max-width: 92vw;
     z-index: 50;
-    background: var(--bg-panel);
+    background: #09090b;
+    border: 0;
     border-right: 1px solid var(--border);
-    padding: 0.75rem;
-    overflow-y: auto;
+    border-radius: 0;
     transform: translateX(-100%);
     box-shadow: 4px 0 16px rgba(0, 0, 0, 0.4);
-    /* reset desktop flex sizing */
-    flex: none;
-    max-height: none;
   }
   /* the desktop "collapsed" class must not double-hide an already off-canvas pane */
   .app.side-collapsed .side-pane { display: flex; }
   /* toggle slides the pane in */
   .app.side-mobile-open .side-pane { transform: translateX(0); }
-  .app.side-mobile-open .side-backdrop { display: block; }
+  .app.side-mobile-open .side-backdrop { display: block; background: rgba(0, 0, 0, 0.7); }
+  /* the page behind the open drawer must not scroll under it */
+  html:has(.app.side-mobile-open) { overflow: hidden; }
 
-  /* body-area fills full width — side-pane is no longer in the flow */
+  /* main box fills the width — side-pane is no longer in the grid — and the
+     page scrolls rather than the box */
   .page-layout { display: block; }
-  .body-area { width: 100%; min-width: 0; }
-  #page-main .body-area { margin-left: 0; }
-
-  /* materials/saved tabs */
-  .body-area.materials-area { max-width: 100%; padding: 0; }
 }
 
 /* =========================================================
@@ -1884,19 +1886,11 @@ tr:hover td { background: rgba(255,255,255,.02); }
     padding: 0.625rem 0.75rem 0.5rem;
     gap: 0.5rem;
   }
-  .page-layout { padding: 0 0.75rem; }
-  .body-area.standalone { padding: 0 0.75rem 2.5rem; }
   .header-text h1 { font-size: 0.875rem; }
   .header-text { display: none; }
   .tabs { margin-left: auto; padding: 0.125rem; gap: 0; }
   .tab { padding: 0.25rem 0.5rem; font-size: 0.6875rem; }
 
-  /* tighter dimensions for the shorter mobile header */
-  .side-pane {
-    top: 3.5rem;
-    height: calc(100vh - 3.5rem);
-    width: min(20rem, 88vw);
-  }
 
   /* panels less crowded on narrow screens */
   .panel-body { padding: 0.5rem; }
@@ -1954,16 +1948,8 @@ tr:hover td { background: rgba(255,255,255,.02); }
 /* The query container must be the parent: inline-size containment makes an
    element's width independent of its contents, which would fight the panel's
    own fit-content sizing. */
-#page-recipes .materials-area { container: recipes / inline-size; }
 
-#recipe-config-list.result-table-wrap {
-  padding: 0.25rem 0.625rem;
-  width: fit-content;
-  max-width: 100%;
-  /* fit-content leaves the panel narrower than the row; centre the leftover so
-     it sits evenly either side instead of banking up on the right. */
-  margin-inline: auto;
-}
+#recipe-config-list.result-table-wrap { padding: 0.25rem 0.875rem; }
 
 .rcp-bulk { display: flex; gap: 0.375rem; }
 
@@ -2016,26 +2002,12 @@ tr:hover td { background: rgba(255,255,255,.02); }
    instead of stranding it all down the right edge. */
 .rcp-cards {
   display: grid;
-  /* An explicit column count, not auto-fill: auto-fill needs a definite width
-     to resolve against, which forces the panel to span the full row and strand
-     the remainder as padding down both sides. With the count fixed per step the
-     grid has an intrinsic width, so the panel can shrink to exactly the columns
-     it shows (see #recipe-config-list). Steps come from the container's width,
-     so they follow the panel rather than the viewport. */
-  grid-template-columns: repeat(1, var(--rcp-card-w));
-  justify-content: start;
+  /* The dialog has a definite width, so cards fill each row: as many as fit,
+     sharing the leftover, instead of a fixed count with a gap at the end. */
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--rcp-card-w)), 1fr));
   gap: 0.25rem 0.35rem;
   padding: 0.35rem 0 0.15rem;
 }
-
-/* Column steps. Each threshold is N cards + their gaps + the panel's padding.
-   Card = 14.3rem + 2px of border; gap 0.35rem; panel padding 1.25rem. */
-@container recipes (min-width: 30.5rem)  { .rcp-cards { grid-template-columns: repeat(2, var(--rcp-card-w)); } }
-@container recipes (min-width: 45.3rem)  { .rcp-cards { grid-template-columns: repeat(3, var(--rcp-card-w)); } }
-@container recipes (min-width: 60.1rem)  { .rcp-cards { grid-template-columns: repeat(4, var(--rcp-card-w)); } }
-@container recipes (min-width: 74.9rem)  { .rcp-cards { grid-template-columns: repeat(5, var(--rcp-card-w)); } }
-@container recipes (min-width: 89.7rem)  { .rcp-cards { grid-template-columns: repeat(6, var(--rcp-card-w)); } }
-@container recipes (min-width: 104.5rem) { .rcp-cards { grid-template-columns: repeat(7, var(--rcp-card-w)); } }
 
 .rcp-card { min-width: 0; }
 .rcp-card[hidden] { display: none; }
@@ -2205,4 +2177,329 @@ tr:hover td { background: rgba(255,255,255,.02); }
 
 @media (hover: none) {
   .side-pane .icon-btn.del { opacity: 1; pointer-events: auto; }
+}
+
+/* ── RESOURCE & FACILITY USAGE: VIEWS ────────────────────────────────────────
+   Tree / Graph / Cost views from usage_views.js. The tab row and KPI strip sit
+   above every view; the Bars view is the original #usage-bars panel body. */
+#usage-view[hidden], #usage-kpis[hidden] { display: none !important; }
+.usage-header-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  color: var(--text2);
+  font-size: 0.625rem;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.usage-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem 0.75rem;
+  flex-wrap: wrap;
+}
+.usage-toolbar .uv-tabs { margin-left: 0; }
+.usage-toolbar .uv-round { margin-left: auto; cursor: pointer; }
+.usage-view { min-width: 0; }
+#ws-summary[hidden] { display: none !important; }
+
+.uv-num { font-family: ui-monospace, 'Cascadia Code', 'Fira Mono', monospace; font-variant-numeric: tabular-nums; }
+.uv-muted { color: var(--text3); }
+.uv-warn { color: #fbbf24; }
+.uv-unit { color: var(--text3); font-size: 0.625rem; margin-left: 1px; }
+.uv-ico { width: 1.25rem; height: 1.25rem; object-fit: contain; flex: none; }
+.uv-ico-s { width: 0.875rem; height: 0.875rem; object-fit: contain; flex: none; }
+.uv-ico-blank { display: inline-block; border: 1px dashed var(--border2); border-radius: 3px; }
+.uv-dot { width: 0.4375rem; height: 0.4375rem; border-radius: 2px; display: inline-block; flex: none; }
+.uv-tag {
+  flex: none;
+  font-size: 0.5625rem;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  padding: 0.0625rem 0.25rem;
+  border-radius: 3px;
+  border: 1px solid var(--c, var(--border2));
+  color: var(--c, var(--text2));
+  white-space: nowrap;
+}
+.uv-tag.raw { --c: var(--text3); }
+.uv-tag.by { border-style: dashed; }
+.uv-tag.loop { --c: #fbbf24; }
+.uv-tag.shared { --c: #c084fc; }
+
+.uv-viewbar {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem 0.625rem;
+  flex-wrap: wrap;
+  padding: 0.4375rem 0.625rem;
+  background: var(--bg-inset);
+  border-bottom: 1px solid var(--border-inner);
+  font-size: 0.625rem;
+  color: var(--text2);
+}
+.uv-hint { color: var(--text3); }
+.uv-seg { display: inline-flex; background: var(--bg-panel); border: 1px solid var(--border); border-radius: 0.3125rem; padding: 2px; }
+.uv-seg button {
+  background: none; border: 0; padding: 0.1875rem 0.5rem; font: inherit; font-size: 0.625rem;
+  color: var(--text2); border-radius: 0.1875rem; cursor: pointer;
+}
+.uv-seg button:hover { color: var(--text); }
+.uv-seg button[aria-pressed="true"] { background: var(--bg-raised); color: var(--text); box-shadow: inset 0 0 0 1px var(--border2); }
+.uv-link {
+  background: none; border: 0; padding: 0.125rem 0.1875rem; font: inherit; font-size: 0.625rem; color: var(--text2);
+  cursor: pointer; text-decoration: underline; text-decoration-color: var(--border2); text-underline-offset: 3px;
+}
+.uv-link:hover { color: var(--text); }
+.uv-seg button:focus-visible, .uv-link:focus-visible, .uv-caret:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+.uv-cap { display: inline-flex; align-items: center; gap: 0.3125rem; font-size: 0.6875rem; color: var(--text2); }
+.uv-cap-bar { width: 2.5rem; height: 0.25rem; border-radius: 2px; background: var(--bg-raised); overflow: hidden; }
+.uv-cap-bar i { display: block; height: 100%; background: var(--positive); }
+.uv-cap.near .uv-cap-bar i { background: #fbbf24; }
+.uv-cap.full .uv-cap-bar i, .uv-cap.over .uv-cap-bar i { background: var(--danger); }
+.uv-cap.over { color: var(--danger); }
+
+/* Tree — the list at a readable width (numbers sit right after the names, not
+   a screen away) with the row details docked beside it, as in Graph. */
+.uv-tree-body { display: grid; grid-template-columns: minmax(0, 1fr) minmax(18rem, 24rem); min-height: 0; }
+.uv-tree { max-height: 34rem; overflow: auto; min-width: 0; }
+.uv-trow {
+  display: grid;
+  /* name (capped, so the numbers stay close), rate, facility, share, then the
+     raw materials the branch draws (or outputs it reaches) filling the rest */
+  grid-template-columns: minmax(12rem, 28rem) 5.5rem 6.5rem 3.75rem minmax(0, 1fr);
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 1.875rem;
+  padding: 0 0.75rem;
+  border-bottom: 1px solid var(--border-inner);
+  font-size: 0.75rem;
+  transition: background 0.1s, opacity 0.1s;
+}
+.uv-trow.head {
+  position: sticky; top: 0; z-index: 1; min-height: 1.625rem; background: #09090b;
+  font-size: 0.625rem; font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase; color: var(--text3);
+}
+.uv-trow.root { background: var(--bg-inset); font-weight: 600; }
+.uv-nm { display: flex; align-items: center; gap: 0.3125rem; min-width: 0; align-self: stretch; }
+.uv-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.uv-guide { flex: none; width: 0.75rem; align-self: stretch; border-left: 1px solid var(--border); margin-left: 0.375rem; }
+.uv-caret {
+  flex: none; width: 0.875rem; height: 0.875rem; display: grid; place-items: center; padding: 0;
+  background: none; border: 0; border-radius: 3px; color: var(--text3); cursor: pointer;
+}
+.uv-caret:hover { color: var(--text); background: var(--bg-raised); }
+.uv-caret svg { width: 0.5625rem; height: 0.5625rem; transition: transform 0.12s; }
+.uv-caret[aria-expanded="true"] svg { transform: rotate(90deg); }
+.uv-caret.leaf { visibility: hidden; }
+.uv-rate { text-align: right; white-space: nowrap; }
+.uv-faccol { display: flex; align-items: center; min-width: 0; overflow: hidden; }
+.uv-fac { display: inline-flex; align-items: center; gap: 0.25rem; white-space: nowrap; color: var(--text2); }
+.uv-fac.dim { color: var(--text3); }
+.uv-share { height: 0.3125rem; border-radius: 3px; background: var(--bg-raised); overflow: hidden; }
+.uv-share > i { display: block; height: 100%; background: var(--text3); border-radius: 3px; }
+.uv-trow.root .uv-share > i { background: var(--accent); }
+.uv-rawchips { display: flex; gap: 0.625rem; padding-left: 0.5rem; color: var(--text2); font-size: 0.6875rem; font-weight: 400; min-width: 0; overflow: hidden; }
+.uv-rawchips > span { display: inline-flex; align-items: center; gap: 0.1875rem; white-space: nowrap; }
+.uv-tree.focusing .uv-trow:not(.head) { opacity: 0.55; }
+.uv-tree.focusing .uv-trow.is-path, .uv-tree.focusing .uv-trow.is-sub { opacity: 0.85; }
+.uv-tree.focusing .uv-trow.is-same { opacity: 1; box-shadow: inset 3px 0 0 #c084fc; }
+.uv-tree.focusing .uv-trow.is-hover,
+.uv-tree.focusing .uv-trow.is-fac { opacity: 1; background: color-mix(in srgb, var(--accent) 12%, transparent); box-shadow: inset 3px 0 0 var(--accent); }
+.uv-trunc { padding: 0.5rem 0.625rem; font-size: 0.625rem; color: var(--text3); }
+.uv-focusbar {
+  display: flex; flex-direction: column; gap: 0.625rem; min-width: 0; overflow-y: auto;
+  padding: 0.75rem 0.875rem; border-left: 1px solid var(--border); background: var(--bg-inset); font-size: 0.6875rem;
+}
+.uv-fb-hint { margin: 0; line-height: 1.5; }
+.uv-focusbar .uv-fstats { flex-direction: column; align-items: flex-start; gap: 0.5rem; }
+.uv-crumbs { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.3125rem; }
+.uv-crumb { display: inline-flex; align-items: center; gap: 0.25rem; padding: 0.0625rem 0.3125rem 0.0625rem 0.125rem; border-radius: 3px; background: var(--bg-raised); }
+.uv-crumb.me { box-shadow: inset 0 0 0 1px var(--accent); }
+.uv-arr { color: var(--text3); }
+.uv-fstats { display: flex; flex-wrap: wrap; align-items: center; gap: 0.25rem 0.875rem; color: var(--text2); }
+.uv-tshare { display: inline-flex; align-items: center; gap: 0.25rem; margin-right: 0.25rem; }
+
+/* Graph */
+/* .ug-wrap > .ug-body = canvas (.ug-stage) + docked details column. */
+.ug-wrap { min-width: 0; display: flex; flex-direction: column; background: var(--bg-panel); }
+.ug-body { display: flex; min-height: 0; flex: 1 1 auto; }
+.ug-stage {
+  position: relative; flex: 1 1 auto; min-width: 0; height: 34rem; overflow: hidden; outline: none;
+  background-color: #09090b;
+  background-image: radial-gradient(circle, #27272a 1px, transparent 1.2px);
+  background-size: 22px 22px;
+  touch-action: none; user-select: none; cursor: grab;
+}
+.ug-stage.ug-panning { cursor: grabbing; }
+.ug-wrap:fullscreen { width: 100vw; height: 100vh; }
+.ug-wrap.ug-max { position: fixed; inset: 0; z-index: 2000; }
+.ug-wrap:fullscreen .ug-stage, .ug-wrap.ug-max .ug-stage { height: auto; }
+.ug-svg { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.ug-node { cursor: pointer; outline: none; }
+.ug-node:focus-visible rect:first-of-type { stroke: var(--accent); stroke-width: 2.5; }
+.ug-edge, .ug-elabel, .ug-node { transition: opacity 0.12s; }
+.ug-elabel { pointer-events: none; }
+.ug-stage.ug-far .ug-elabel { display: none; }
+/* Rates appear only for the hovered or pinned card's own lines. */
+.ug-svg:not(.focusing) .ug-elabel { display: none; }
+.ug-svg.focusing .ug-node { opacity: 0.18; }
+.ug-svg.focusing .ug-node.on { opacity: 1; }
+.ug-svg.focusing .ug-node.me > rect:first-of-type { stroke: var(--accent); stroke-width: 3; }
+.ug-svg.focusing .ug-edge { opacity: 0.06; }
+.ug-svg.focusing .ug-edge.on { opacity: 1; }
+.ug-svg.focusing .ug-elabel { opacity: 0; }
+.ug-svg.focusing .ug-elabel.on { opacity: 1; }
+
+.ug-top {
+  position: absolute; top: 0.5rem; left: 0.5rem; right: 0.5rem; display: flex; align-items: center; gap: 0.5rem;
+  pointer-events: none;
+}
+.ug-hint { font-size: 0.625rem; color: var(--text3); background: rgba(9,9,11,0.75); padding: 0.1875rem 0.375rem; border-radius: 3px; }
+.ug-top-actions { margin-left: auto; display: flex; gap: 0.3125rem; pointer-events: auto; }
+.ug-btn, .ug-ctl {
+  display: inline-flex; align-items: center; justify-content: center; gap: 0.3125rem;
+  background: var(--bg-raised); border: 1px solid var(--border2); color: var(--text2); cursor: pointer;
+  font: inherit; font-size: 0.625rem; font-weight: 600; border-radius: 0.25rem;
+  transition: border-color 0.12s, color 0.12s;
+}
+.ug-btn { padding: 0.25rem 0.4375rem; }
+.ug-btn:hover, .ug-ctl:hover { border-color: var(--accent); color: var(--text); }
+.ug-btn:disabled { opacity: 0.7; cursor: progress; }
+.ug-btn:focus-visible, .ug-ctl:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.ug-btn svg, .ug-ctl svg {
+  width: 0.75rem; height: 0.75rem; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round;
+}
+.ug-controls {
+  position: absolute; left: 0.5rem; bottom: 0.5rem; display: flex; flex-direction: column; gap: 0.1875rem;
+  align-items: center;
+}
+.ug-ctl { width: 1.5rem; height: 1.5rem; padding: 0; }
+.ug-zoom { font-size: 0.5625rem; color: var(--text2); background: rgba(9,9,11,0.8); padding: 0.0625rem 0.1875rem; border-radius: 2px; min-width: 1.75rem; text-align: center; }
+.ug-minimap {
+  position: absolute; right: 0.5rem; bottom: 0.5rem; width: 11rem; height: 7rem;
+  background: rgba(9,9,11,0.92); border: 1px solid var(--border2); border-radius: 0.3125rem; overflow: hidden;
+  cursor: crosshair; touch-action: none;
+}
+.ug-minimap svg { width: 100%; height: 100%; display: block; }
+.ug-mm-mask { fill: rgba(0,0,0,0.55); }
+.ug-mm-view { fill: none; stroke: var(--accent); stroke-width: 2; vector-effect: non-scaling-stroke; }
+.ug-stage.no-minimap .ug-minimap { display: none; }
+.ug-inspector {
+  flex: 0 0 18rem; min-height: 0; max-height: 34rem;
+  overflow: auto; padding: 0.75rem 0.875rem; display: flex; flex-direction: column; gap: 0.75rem;
+  background: var(--bg-inset); border-left: 1px solid var(--border);
+  font-size: 0.6875rem; color: var(--text2); cursor: default; user-select: text;
+}
+.ug-wrap:fullscreen .ug-inspector, .ug-wrap.ug-max .ug-inspector { max-height: none; }
+.ug-wrap.no-inspector .ug-inspector { display: none; }
+.ug-inspector h3 { margin: 0 0 0.25rem; display: flex; align-items: center; gap: 0.375rem; font-size: 0.75rem; color: var(--text); }
+.ug-inspector h4, .uv-focusbar h4 { margin: 0 0 0.25rem; font-size: 0.5625rem; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text3); }
+.ug-sec { display: flex; flex-direction: column; gap: 0.125rem; }
+.ug-line { display: flex; align-items: center; gap: 0.3125rem; min-width: 0; padding: 0.0625rem 0; }
+.ug-lname { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ug-legend { border-radius: 3px; padding: 0.0625rem 0.1875rem; margin: 0 -0.1875rem; }
+.ug-legend:hover { background: var(--bg-raised); color: var(--text); }
+.ug-legend-note { margin: 0.25rem 0 0; font-size: 0.625rem; line-height: 1.45; }
+.ug-sbar { flex: none; width: 2.75rem; height: 0.25rem; background: var(--bg-raised); border-radius: 2px; overflow: hidden; }
+.ug-sbar i { display: block; height: 100%; }
+.ug-empty { margin: 0; }
+.ug-pinned { font-size: 0.625rem; }
+
+/* Cost — one grid: each output's headline lives in its column header. */
+.uv-cscroll { overflow-x: auto; }
+.uv-matrix { border-collapse: collapse; width: 100%; font-size: 0.6875rem; }
+.uv-matrix th, .uv-matrix td {
+  padding: 0.375rem 0.625rem; border-bottom: 1px solid var(--border-inner); text-align: right; white-space: nowrap;
+  /* undo the global legacy th/td look */
+  background: transparent; font-size: 0.6875rem; letter-spacing: 0; text-transform: none;
+}
+.uv-matrix tbody th { text-align: left; font-weight: 500; color: var(--text); }
+.uv-matrix thead th { font-weight: 500; color: var(--text2); vertical-align: bottom; padding-top: 0.625rem; }
+.uv-matrix thead th.uv-tcol { border-bottom: 2px solid var(--c); cursor: default; transition: opacity 0.12s; }
+.uv-th { display: inline-flex; flex-direction: column; align-items: flex-end; gap: 0.125rem; }
+.uv-th-name { display: inline-flex; align-items: center; gap: 0.3125rem; color: var(--text); font-weight: 600; max-width: 11rem; }
+.uv-th-name > span { overflow: hidden; text-overflow: ellipsis; }
+.uv-th-meta { color: var(--text3); font-size: 0.625rem; }
+.uv-cname { display: inline-flex; align-items: center; gap: 0.3125rem; }
+.uv-grp th { text-align: left !important; background: var(--bg-inset); font-size: 0.625rem; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text3) !important; padding-top: 0.5rem; }
+.uv-cell { position: relative; }
+.uv-cell.zero { color: var(--border2); }
+.uv-heat { position: absolute; left: 0.375rem; right: 0.375rem; bottom: 0.125rem; height: 2px; border-radius: 1px; overflow: hidden; }
+.uv-heat i { display: block; height: 100%; margin-left: auto; background: var(--c); opacity: 0.85; }
+.uv-tot { color: var(--text); font-weight: 600; }
+.uv-split { display: flex; width: 5.5rem; height: 0.375rem; border-radius: 2px; overflow: hidden; background: var(--bg-raised); margin-left: auto; }
+.uv-split i { display: block; height: 100%; }
+.uv-matrix tbody tr:not(.uv-grp):hover > * { background: var(--bg-raised); }
+.uv-cost.col-focus .uv-cell:not(.cf), .uv-cost.col-focus .uv-tcol:not(.cf) { opacity: 0.3; }
+
+@media (max-width: 1300px) {
+  .uv-trow { grid-template-columns: minmax(0, 1fr) 5.5rem 6.5rem 3.75rem; }
+  .uv-trow > .uv-rawchips { display: none; }
+}
+@media (max-width: 560px) {
+  .uv-trow { grid-template-columns: minmax(0, 1fr) 4.25rem 4.5rem; }
+  .uv-trow > .uv-share { display: none; }
+  .ug-hint { display: none; }
+  .ug-btn span { display: none; }
+  /* the minimap would cover too much of a phone-sized canvas */
+  .ug-minimap { display: none !important; }
+}
+/* Narrow: details go under the canvas / tree instead of beside it. */
+@media (max-width: 900px) {
+  .ug-body { flex-direction: column; }
+  .ug-inspector { flex: none; max-height: 16rem; border-left: 0; border-top: 1px solid var(--border); }
+  .uv-tree-body { grid-template-columns: minmax(0, 1fr); }
+  .uv-focusbar { border-left: 0; border-top: 1px solid var(--border); max-height: 16rem; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .uv-trow, .uv-caret svg, .ug-edge, .ug-elabel, .ug-node, .uv-tcol { transition: none; }
+}
+
+/* ── WORKSPACE: FILL THE WINDOW (desktop) ────────────────────────────────────
+   The app is exactly one window tall; the boxes take what the header and
+   footer leave and scroll inside themselves. The usage section's active view
+   stretches to the bottom of the main box, so the graph and tree use it all. */
+@media (min-width: 1101px) {
+  .app { height: 100vh; min-height: 0; overflow: hidden; }
+  .app > header.top-nav, .app > .app-footer { flex-shrink: 0; }
+  .app > .page.active { flex: 1 1 0; min-height: 0; }
+  .page.active > .page-layout { min-height: 0; }
+  .body-area.standalone { min-height: 0; }
+
+  /* The active pane takes the rest of the main area and scrolls inside it;
+     the graph and tree stretch to its bottom edge. */
+  #page-main .ws-pane:not([hidden]) { flex: 1 1 0; min-height: 0; overflow-y: auto; }
+  #usage-view:not([hidden]) { display: flex; flex-direction: column; }
+  #usage-view > .uv-tree-wrap { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  #usage-view .uv-tree-body { flex: 1; grid-template-rows: minmax(0, 1fr); }
+  #usage-view .uv-tree { max-height: none; }
+  #usage-view > .ug-wrap { flex: 1; min-height: 0; }
+  #usage-view .ug-wrap:not(.ug-max):not(:fullscreen) .ug-stage { height: auto; min-height: 16rem; }
+  #usage-view .ug-wrap .ug-inspector { max-height: none; }
+}
+/* Phones: dialogs become full-screen sheets (header pinned, ✕ top-right),
+   buildings go two-up, and the footer's notice gets its own line. */
+@media (max-width: 768px) {
+  .page.modal { padding: 0; }
+  .page.modal > .body-area.standalone,
+  #page-prices.modal > .body-area.standalone,
+  #page-saved.modal > .body-area.standalone { width: 100%; height: 100%; max-height: none; border-radius: 0; border: 0; }
+  .page.modal .mat-page-head { padding-top: 0.75rem; }
+  .modal-close { top: 0.5rem; transform: none; }
+  .ov-bld-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.375rem; }
+  .ov-bld { padding: 0.375rem 0.5rem; }
+  .ov-bld-head { grid-template-columns: auto minmax(0, 1fr) auto; }
+  .ov-bld-head .ov-name { white-space: normal; line-height: 1.25; }
+  /* power keeps its place, on a line of its own under the name */
+  .ov-bld-head .ov-pow { grid-column: 2 / -1; text-align: left; min-width: 0; }
+  .ov-chips { margin-left: 0; }
+  .app-footer { flex-wrap: wrap; row-gap: 0.25rem; padding-block: 0.375rem; }
+  .footer-item { white-space: nowrap; }
+  .app-footer > .footer-item:first-child { flex-basis: 100%; font-size: 0.625rem; white-space: normal; line-height: 1.35; }
+  .app-footer .footer-github { margin-left: 0; }
+  .top-actions { gap: 0.1875rem; }
+  .top-btn { padding: 0.25rem 0.4375rem; gap: 0.25rem; font-size: 0.6875rem; }
 }

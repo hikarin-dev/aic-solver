@@ -46,12 +46,12 @@
     </button>
     <a href="./" class="logo-hex" style="text-decoration:none;"><img src="assets/logo.webp" alt="logo"></a>
     <a href="./" class="header-text" style="text-decoration:none;"><h1>Endfield Production Solver</h1></a>
-    <div class="tabs">
-      <button class="tab active" data-tab="main" onclick="switchTab('main')">Setup &amp; Solver</button>
-      <button class="tab" data-tab="prices" onclick="switchTab('prices')">Prices</button>
-      <button class="tab" data-tab="recipes" onclick="switchTab('recipes')">Recipes</button>
-      <button class="tab" data-tab="saved" onclick="switchTab('saved')">Saved Productions</button>
-    </div>
+    <!-- The workspace is the app; these open as dialogs over it. -->
+    <nav class="top-actions" aria-label="Settings and saved productions">
+      <button type="button" class="top-btn" data-tab="prices" onclick="switchTab('prices')" aria-haspopup="dialog"><i data-lucide="coins"></i><span>Prices</span></button>
+      <button type="button" class="top-btn" data-tab="recipes" onclick="switchTab('recipes')" aria-haspopup="dialog"><i data-lucide="book-open"></i><span>Recipes</span></button>
+      <button type="button" class="top-btn" data-tab="saved" onclick="switchTab('saved')" aria-haspopup="dialog"><i data-lucide="bookmark"></i><span>Saved</span></button>
+    </nav>
   </header>
 
   <div class="side-backdrop" onclick="toggleSidePane()"></div>
@@ -86,7 +86,7 @@
             </span>
             <span class="prod-option-control">
               <span class="prod-option-label" title="Automatically choose the one Valley IV item that gives this Wuling plan the best lossless Metastorage transfer within 1,500 TTV/hour.">Auto Meta Transfer</span>
-              <label class="tog-wrap" onclick="event.stopPropagation()" title="Auto-select one Valley IV export; settled solves scan candidates, drag solves reuse the selected route">
+              <label class="tog-wrap" onclick="event.stopPropagation()">
                 <input type="checkbox" class="tog-cb" id="auto-meta-toggle" onchange="handleAutoMetaToggle()">
                 <span class="tog-track"></span>
               </label>
@@ -192,21 +192,21 @@
 
     </aside>
 
+    <!-- MAIN AREA: one tab bar, one always-visible stats bar, then the active
+         tab (Summary, or one of the usage views) filling everything left. -->
     <main class="body-area">
-      <div class="result-table-wrap summary-wrap production-summary-wrap">
-        <div class="panel-head" style="background:var(--accent);">
-          <span class="panel-title" style="color:var(--accent-fg);">Production Summary</span>
-        </div>
-        <div id="summary-body" class="sum-grid-scroll"><div class="empty-state">No products added yet</div></div>
-      </div>
-      <div class="result-table-wrap usage-results-wrap">
-        <div class="panel-head usage-results-head">
-          <span class="panel-title">Resource &amp; Facility Usage</span>
-          <span class="open-calc-actions">
+      <!-- One bar: view tabs, then the plan's headline numbers, then options
+           and links. Below ~1800px the numbers wrap onto their own row. -->
+      <div class="ws-bar">
+        <div class="usage-toolbar" id="usage-toolbar"></div>
+        <div class="ws-stats" id="usage-kpis"></div>
+        <span class="ws-bar-end">
+        <span id="usage-round"></span>
+        <span class="open-calc-actions">
             <button type="button" class="open-calc-btn" onclick="openInEndfieldCalcBeta(event)"
               title="Open these production targets, target constraints, and recipe choices in endfield-calc beta"
               aria-label="Open current production in endfield-calc beta">
-              <span>Open in endfield-calc</span>
+              <span class="lbl-long">Open in endfield-calc</span><span class="lbl-short">Calc</span>
               <svg viewBox="0 0 24 24" aria-hidden="true">
                 <path d="M14 3h7v7M10 14 21 3M21 14v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5"/>
               </svg>
@@ -214,52 +214,73 @@
             <button type="button" class="open-calc-btn" onclick="openInEndfieldLab(event)"
               title="Open this production plus supported Forge and Metastorage settings in EndfieldLab"
               aria-label="Open current production in EndfieldLab">
-              <span>Open in EndfieldLab</span>
+              <span class="lbl-long">Open in EndfieldLab</span><span class="lbl-short">Lab</span>
               <svg viewBox="0 0 24 24" aria-hidden="true">
                 <path d="M14 3h7v7M10 14 21 3M21 14v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5"/>
               </svg>
             </button>
-          </span>
-        </div>
-        <div class="panel-body" id="usage-bars"><div class="empty-state">Add raw resource or facility limits to see usage</div></div>
+        </span>
+        </span>
       </div>
+      <!-- Summary tab: a grid that fills the pane. Top row: what you sell
+           (Products), what it draws (Raw materials), and what is left over
+           (Balance, Metastorage). Bottom row, full width: Buildings. Filled by
+           renderUsageOverview; the product table by renderSummaryTable. -->
+      <div class="ws-pane ws-overview" id="ws-summary" hidden>
+        <section class="ov-area ov-a-products ov-sec">
+          <header class="ov-head"><span class="panel-title">Products</span></header>
+          <div class="result-table-wrap summary-wrap production-summary-wrap">
+            <div id="summary-body" class="sum-grid-scroll"><div class="empty-state">No products added yet</div></div>
+          </div>
+        </section>
+        <div class="ov-area ov-a-raw" id="ov-raw"></div>
+        <div class="ov-area ov-a-side" id="ov-side"></div>
+        <div class="ov-area ov-a-bld" id="ov-bld"></div>
+      </div>
+      <div id="usage-view" class="ws-pane usage-view" hidden></div>
     </main>
    </div>
   </div>
 
-  <!-- SAVED PRODUCTIONS TAB -->
-  <div id="page-saved" class="page">
+  <!-- DIALOGS — opened over the workspace by switchTab(); closed by ✕, Esc or
+       a click on the backdrop. -->
+  <div id="page-saved" class="page modal" role="dialog" aria-modal="true" aria-labelledby="saved-title" onclick="if (event.target === this) switchTab('main')">
     <main class="body-area standalone">
       <div class="mat-page-head">
-        <span class="panel-title">Saved Productions</span>
+        <span class="panel-title" id="saved-title">Saved Productions</span>
         <span class="page-head-hint">Snapshots of your production summary</span>
+        <button type="button" class="modal-close" onclick="switchTab('main')" aria-label="Close">✕</button>
       </div>
-      <div id="saved-list" class="saved-list"><div class="empty-state">No saved productions yet</div></div>
+      <div class="modal-body">
+        <div id="saved-list" class="saved-list"><div class="empty-state">No saved productions yet</div></div>
+      </div>
     </main>
   </div>
 
-  <!-- PRICES TAB -->
-  <div id="page-prices" class="page">
+  <div id="page-prices" class="page modal" role="dialog" aria-modal="true" aria-labelledby="prices-title" onclick="if (event.target === this) switchTab('main')">
     <main class="body-area standalone materials-area">
       <div class="mat-page-head">
-        <span class="panel-title">Item Prices</span>
+        <span class="panel-title" id="prices-title">Item Prices</span>
         <span class="page-head-hint">Set sell price per item — used by the LP objective</span>
         <div id="price-profile-tabs" class="tabs price-profiles" title="Outpost price profile — each keeps its own edits"></div>
         <div class="mat-search-wrap">
-          <input type="text" id="price-search-input" class="mat-search-input" placeholder="Search items…"
+          <input type="text" id="price-search-input" class="mat-search-input" placeholder="Add an item to price…"
             autocomplete="off" oninput="filterPriceSearch()" onfocus="filterPriceSearch()">
           <div id="price-search-dropdown" class="mat-search-dropdown"></div>
         </div>
-        <button id="price-reset-btn" class="btn-load-snapshot" onclick="resetPriceProfile()" disabled>Reset to defaults</button>
+        <button id="price-reset-btn" class="btn-load-snapshot btn-quiet" onclick="resetPriceProfile()" disabled>Reset to defaults</button>
+        <button type="button" class="modal-close" onclick="switchTab('main')" aria-label="Close">✕</button>
       </div>
-      <div id="price-config-list" class="result-table-wrap"><div class="empty-state">Search for items above to set their sell price</div></div>
+      <div class="modal-body">
+        <div id="price-config-list" class="result-table-wrap"><div class="empty-state">Search for items above to set their sell price</div></div>
+      </div>
     </main>
   </div>
 
-  <div id="page-recipes" class="page">
+  <div id="page-recipes" class="page modal" role="dialog" aria-modal="true" aria-labelledby="recipes-title" onclick="if (event.target === this) switchTab('main')">
     <main class="body-area standalone materials-area">
       <div class="mat-page-head">
-        <span class="panel-title">Recipes</span>
+        <span class="panel-title" id="recipes-title">Recipes</span>
         <span class="page-head-hint">Switch a recipe off to remove it from the solver's graph — all enabled by default</span>
         <div class="mat-search-wrap">
           <input type="text" id="recipe-search-input" class="mat-search-input" placeholder="Search recipe or facility…"
@@ -272,11 +293,14 @@
         </label>
         <div class="rcp-bulk">
           <button class="btn-load-snapshot" onclick="setAllRecipesEnabled(true)">Enable all</button>
-          <button class="btn-load-snapshot" onclick="setAllRecipesEnabled(false)">Disable all</button>
+          <button class="btn-load-snapshot btn-quiet" onclick="setAllRecipesEnabled(false)">Disable all</button>
         </div>
+        <button type="button" class="modal-close" onclick="switchTab('main')" aria-label="Close">✕</button>
       </div>
-      <div id="recipe-empty-state" class="empty-state" hidden>No recipes match this search</div>
-      <div id="recipe-config-list" class="result-table-wrap"></div>
+      <div class="modal-body">
+        <div id="recipe-empty-state" class="empty-state" hidden>No recipes match this search</div>
+        <div id="recipe-config-list" class="result-table-wrap"></div>
+      </div>
     </main>
   </div>
 
@@ -293,6 +317,7 @@
 
 <script src="assets/solver_config.js"></script>
 <script src="solver_pipeline.js"></script>
+<script src="usage_views.js"></script>
 <script>
 (async function () {
   const [items, recipes] = await Promise.all([

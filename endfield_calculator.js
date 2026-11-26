@@ -839,16 +839,39 @@ function invalidateChainCache() { invalidateMaxCache(); }
 ═══════════════════════════════════════════════ */
 function togglePanel(id) { document.getElementById(id).classList.toggle('collapsed'); }
 
+// The workspace ('main') is always on screen. Prices, Recipes and Saved are
+// dialogs over it: switchTab('prices') opens one, switchTab('main') closes it.
+let _modalReturnFocus = null;
 function switchTab(t) {
-  document.querySelectorAll('.tab[data-tab]').forEach(el => el.classList.toggle('active', el.dataset.tab === t));
-  document.querySelectorAll('.page').forEach(el => el.classList.remove('active'));
-  document.getElementById('page-' + t).classList.add('active');
+  const modal = t === 'main' ? null : document.getElementById('page-' + t);
+  const wasOpen = document.querySelector('.page.modal.open');
+  document.querySelectorAll('.page.modal').forEach(el => el.classList.toggle('open', el === modal));
+  document.querySelectorAll('.top-btn[data-tab]').forEach(el => el.classList.toggle('active', el.dataset.tab === t));
+  document.body.classList.toggle('modal-open', !!modal);
+  closePriceSearch();
   if (t === 'prices') renderPricesTab();
   if (t === 'recipes') renderRecipesTab();
   if (t === 'saved') renderSavedTab();
+  if (modal) {
+    if (!wasOpen) _modalReturnFocus = document.activeElement;
+    // Focus the dialog itself: focusing the search box would pop its
+    // dropdown open, and the close button would show a focus ring.
+    const panel = modal.querySelector('.body-area');
+    if (panel) { panel.tabIndex = -1; panel.focus({ preventScroll: true }); }
+  } else if (wasOpen) {
+    _modalReturnFocus?.focus?.({ preventScroll: true });
+    _modalReturnFocus = null;
+  }
   const app = document.querySelector('.app');
   if (app && window.matchMedia('(max-width: 1100px)').matches) app.classList.remove('side-mobile-open');
 }
+document.addEventListener('keydown', e => {
+  if (e.key !== 'Escape' || !document.querySelector('.page.modal.open')) return;
+  // Esc first closes an open search dropdown, then the dialog.
+  const portal = document.getElementById('price-portal');
+  if (portal && portal.style.display !== 'none') { closePriceSearch(); return; }
+  switchTab('main');
+});
 
 function toggleSidePane() {
   const app = document.querySelector('.app');
@@ -1896,7 +1919,7 @@ function computeSummary() {
   renderSummaryTable(netRates, totalFixedCost, liveUpdate);
   _lastSummaryRenderMs = performance.now() - summaryStarted;
   const usageStarted = performance.now();
-  renderUsageBars(_lastPlanAggregates, liveUpdate);
+  renderUsagePanel(_lastPlanAggregates, liveUpdate);
   _lastUsageRenderMs = performance.now() - usageStarted;
   // A settled solve persists the final slider state. Intermediate pointer
   // positions do not need to churn the persistence debounce timer.
@@ -1942,6 +1965,7 @@ function renderSummaryTable(netRates, fixedCost, incremental = false) {
   if (!visibleProd.length && !batOnlyRows.length) {
     el.innerHTML = '<div class="empty-state">No production items added yet</div>';
     delete el.dataset.summaryStructure;
+    _lastSummaryTotals = null;
     return;
   }
   const gridCols = sumGridCols(), totalW = sumGridWidth();
@@ -1972,10 +1996,12 @@ function renderSummaryTable(netRates, fixedCost, incremental = false) {
   const totalIhr = rows.reduce((s, r) => s + r.ihr, 0);
   const fc = fixedCost != null ? fixedCost : (parseFloat((document.getElementById('outpost-cost')?.value || String(outpostCostDefault)).replace(/,/g,'')) || 0);
   const netHr = totalIhr - fc;
+  // The workspace stats bar shows these on every tab (usage_views.js).
+  _lastSummaryTotals = { income: totalIhr, bill: fc, net: netHr };
   const totals = [
     { key: 'income', label: 'Income', labelStyle: 'color:var(--text2);', valueCls: 'sg-right td-pos', valueHTML: fmt(totalIhr) },
     { key: 'outpost', label: 'Outpost bill', labelStyle: 'color:var(--text2);', valueCls: 'sg-outpost-cell td-neg',
-      valueHTML: `<span>-</span><input type="text" inputmode="numeric" id="outpost-cost" value="${fc.toLocaleString('en',{minimumFractionDigits:1,maximumFractionDigits:1})}" class="fac-num-input outpost-input" onchange="outpostCostDefault=parseFloat(this.value.replace(/,/g,''))||0;this.value=outpostCostDefault.toLocaleString('en',{minimumFractionDigits:1,maximumFractionDigits:1});saveState();computeSummary()">` },
+      valueHTML: `<span>-</span><input type="text" inputmode="numeric" id="outpost-cost" value="${fc.toLocaleString('en',{maximumFractionDigits:1})}" class="fac-num-input outpost-input" onchange="outpostCostDefault=parseFloat(this.value.replace(/,/g,''))||0;this.value=outpostCostDefault.toLocaleString('en',{maximumFractionDigits:1});saveState();computeSummary()">` },
     { key: 'net', label: 'Net profit', valueCls: `sg-right ${netHr >= 0 ? 'td-pos' : 'td-neg'}`, valueHTML: `${netHr >= 0 ? '+' : ''}${fmt(netHr)}` },
   ];
 
@@ -2016,363 +2042,6 @@ function renderSummaryTable(netRates, fixedCost, incremental = false) {
   </div>`;
   el.dataset.summaryStructure = structure;
   if (typeof lucide !== 'undefined') lucide.createIcons({ el });
-}
-
-/* ═══════════════════════════════════════════════
-   USAGE BARS
-═══════════════════════════════════════════════ */
-function renderUsageBars(plan, incremental = false) {
-  const el = document.getElementById('usage-bars');
-  const FAC_COLORS = ['#60a5fa','#f97316','#4ade80','#f87171','#a78bfa','#facc15','#34d399','#fb7185','#38bdf8','#c084fc'];
-  const rawCapMap = Object.fromEntries(rawLimits.map(rl => [rl.matId, rl.cap]));
-  const facLimitMap = Object.fromEntries(facilityLimits.map(f => [f.gameFacilityId, f]));
-  const flows = plan?.resourceFlows || {};
-  const resourceIds = new Set([...Object.keys(flows), ...rawLimits.map(r => r.matId)]);
-  const allFacIds = new Set([
-    ...(plan ? [...plan.facilityEffective.keys()] : []),
-    ...facilityLimits.map(f => f.gameFacilityId),
-  ]);
-  const resourceUpdates = new Map();
-  const facilityUpdates = new Map();
-  const segmentUpdates = new Map();
-  const binCountUpdates = new Map();
-  let resourceStructure = [];
-  let facilityStructure = [];
-  let metaSummaryHtml = '';
-
-  if (!resourceIds.size && !allFacIds.size) {
-    el.innerHTML = '<div class="empty-state">Solve a production to see usage</div>';
-    delete el.dataset.usageStructure;
-    return;
-  }
-
-  const displayCount = value => roundUpFacilities
-    ? String(Math.ceil(Math.max(0, value) - 1e-9))
-    : (Math.max(0, value) || 0).toFixed(2);
-  let html = '';
-
-  const renderResourceRows = itemIds => itemIds.map(itemId => {
-    const item = itemById[itemId];
-    if (!item) return '';
-    const flow = flows[itemId] || { generated: 0, localGenerated: 0, consumed: 0, imported: 0, net: 0, raw: 0 };
-    const cap = rawCapMap[itemId];
-    const hasCap = cap != null;
-    const used = flow.raw || 0;
-    const over = hasCap && used > cap + 1e-9;
-    const scale = Math.max(flow.generated, flow.consumed, hasCap ? cap : 0, 1e-9);
-    const localPct = Math.min(100, flow.localGenerated / scale * 100);
-    const importPct = Math.min(100 - localPct, flow.imported / scale * 100);
-    const usePct = Math.min(100, flow.consumed / scale * 100);
-    const netText = `${flow.net >= 0 ? '+' : ''}${flow.net.toFixed(1)}`;
-    const isRawResource = forcedRawSet.has(itemId) || hasCap || flow.raw > 1e-9;
-    const displayName = isRawResource ? rawMaterialDisplayName(item) : item.name;
-    const nums = hasCap
-      ? `${used.toFixed(1)} / ${cap} ${item.rawUnit || '/min'}`
-      : `+${flow.generated.toFixed(1)} −${flow.consumed.toFixed(1)} = ${netText}`;
-    const labelBadges = `${forcedRawSet.has(itemId) ? '<em>raw</em>' : ''}${flow.imported > 1e-9 ? '<em class="meta">meta</em>' : ''}`;
-    const tip = `${displayName}: generated ${flow.generated.toFixed(3)}/min (${flow.imported.toFixed(3)} imported), consumed ${flow.consumed.toFixed(3)}/min, net ${netText}/min`;
-    resourceUpdates.set(itemId, { localPct, importPct, usePct, over, nums, tip });
-    return `<div class="res-bar-row" data-resource-id="${itemId}">
-      <span class="res-bar-label" title="${tip}">${itemIconHTML(item, 'mat-icon', 'style="margin-right:3px;"')}${displayName}${labelBadges}</span>
-      <div class="res-flow-track" title="${tip}">
-        <div class="res-flow-half generated"><span class="res-flow-local" style="width:${localPct.toFixed(2)}%"></span><span class="res-flow-import" style="width:${importPct.toFixed(2)}%"></span></div>
-        <div class="res-flow-half consumed"><span class="${over ? 'bar-over' : 'res-flow-consumed'}" style="width:${usePct.toFixed(2)}%"></span></div>
-      </div>
-      <span class="res-bar-nums ${over ? 'td-neg' : ''}">${nums}</span>
-    </div>`;
-  }).join('');
-
-  if (plan) {
-    const netPower = plan.netPower;
-    html += `<div class="usage-kpis">
-      <div class="usage-kpi" data-usage-kpi="facilities"><span>Facilities</span><strong>${displayCount(plan.totalFacilities)}</strong></div>
-      <div class="usage-kpi" data-usage-kpi="draw"><span>Power draw</span><strong>${fmt(plan.totalPowerConsumption)}</strong></div>
-      <div class="usage-kpi" data-usage-kpi="generated"><span>Power generated</span><strong>${fmt(plan.totalPowerGeneration)}</strong></div>
-      <div class="usage-kpi" data-usage-kpi="balance"><span>Power balance</span><strong class="${netPower >= 0 ? 'td-pos' : 'td-neg'}">${netPower >= 0 ? '+' : ''}${fmt(netPower)}</strong></div>
-    </div>`;
-  }
-
-  if (resourceIds.size) {
-    const orderedResources = [...resourceIds].sort((a, b) => {
-      const ar = forcedRawSet.has(a) || rawCapMap[a] != null || (flows[a]?.raw || 0) > 1e-9 ? 0 : 1;
-      const br = forcedRawSet.has(b) || rawCapMap[b] != null || (flows[b]?.raw || 0) > 1e-9 ? 0 : 1;
-      return ar - br || (itemById[a]?.name || a).localeCompare(itemById[b]?.name || b);
-    });
-    const rawResources = orderedResources.filter(id =>
-      forcedRawSet.has(id) || rawCapMap[id] != null || (flows[id]?.raw || 0) > 1e-9)
-      .sort((a, b) => rawOrderIndex(a) - rawOrderIndex(b)
-        || (itemById[a]?.name || a).localeCompare(itemById[b]?.name || b));
-    const rawResourceSet = new Set(rawResources);
-    const metaResources = orderedResources.filter(id =>
-      !rawResourceSet.has(id) && (flows[id]?.imported || 0) > 1e-9);
-    const metaResourceSet = new Set(metaResources);
-    const intermediateResources = orderedResources.filter(id =>
-      !rawResourceSet.has(id) && !metaResourceSet.has(id));
-    resourceStructure = [
-      ['raw', rawResources.map(id => [id, (flows[id]?.imported || 0) > 1e-9])],
-      ['meta', metaResources],
-      ['intermediate', intermediateResources],
-    ];
-
-    if (rawResources.length) {
-      html += `<section class="usage-resource-group raw-resource-group">
-        <div class="usage-section-title">Raw materials</div>
-        <div class="res-bar-grid resource-flow-grid">${renderResourceRows(rawResources)}</div>
-      </section>`;
-    }
-
-    if (autoMetaTransfer || metaResources.length) {
-      const meta = plan?.metastorageImport;
-      let metaSummary = '<div class="meta-transfer-row meta-transfer-empty"><span class="meta-transfer-label">Auto Metastorage</span><span>No beneficial transfer selected</span></div>';
-      if (meta) {
-        const item = itemById[meta.itemId];
-        const perCycle = meta.ratePerMinute * (meta.cycleSeconds / 60);
-        metaSummary = `<div class="meta-transfer-row">
-          <span class="meta-transfer-label">Auto Metastorage</span>
-          ${item ? icon(item.id) : ''}<strong>${item?.name || meta.itemId}</strong>
-          <span>${meta.ratePerMinute.toFixed(3)}/min · ${perCycle.toFixed(1)}/delivery · ${meta.ttvUsedPerMinute.toFixed(2)} / ${meta.ttvBudgetPerMinute.toFixed(2)} TTV/min</span>
-        </div>`;
-      }
-      metaSummaryHtml = metaSummary;
-      html += `<section class="usage-resource-group meta-resource-group">
-        <div class="usage-section-title">Meta transfer</div>${metaSummary}
-        ${metaResources.length ? `<div class="res-bar-grid resource-flow-grid">${renderResourceRows(metaResources)}</div>` : ''}
-      </section>`;
-    }
-
-    if (intermediateResources.length) {
-      html += `<section class="usage-resource-group intermediate-resource-group">
-        <div class="usage-section-title">Intermediate materials</div>
-        <div class="intermediate-resource-scroll"><div class="res-bar-grid resource-flow-grid">${renderResourceRows(intermediateResources)}</div></div>
-      </section>`;
-    }
-  }
-
-  if (allFacIds.size) {
-    const orderedFacilities = [...allFacIds].sort((a, b) =>
-      (facilityTypeById[a]?.name || a).localeCompare(facilityTypeById[b]?.name || b));
-    facilityStructure = orderedFacilities.map(fid => {
-      const facility = facilityTypeById[fid];
-      const bins = plan?.binsByFacility.get(fid) || [];
-      if ((facility?.cacheSlots ?? 1) > 1 && bins.length)
-        return [fid, 'bins', bins.slice().sort((a, b) =>
-          b.buildingCount - a.buildingCount || b.recipeIds.length - a.recipeIds.length)
-          .map(bin => bin.recipeIds)];
-      return [fid, 'segments', (plan?.facilitySegments.get(fid) || [])
-        .map(segment => [segment.itemId || '', segment.direction || ''])];
-    });
-    html += `<section class="facility-usage-section">
-      <div class="usage-section-title facility-section-title">
-        <span>Facilities &amp; power</span>
-        <span class="usage-header-toggle">
-          <span>Round up facilities</span>
-          <label class="tog-wrap" title="Display physical whole-building counts and power">
-            <input type="checkbox" class="tog-cb" id="round-facilities-toggle"
-              ${roundUpFacilities ? 'checked' : ''}
-              onchange="roundUpFacilities=this.checked;saveState();computeSummary()">
-            <span class="tog-track"></span>
-          </label>
-        </span>
-      </div>
-      <div class="fac-grid">`;
-    orderedFacilities.forEach(fid => {
-      const effective = plan?.facilityEffective.get(fid) || 0;
-      const load = plan?.facilityLoad.get(fid) || 0;
-      const physical = plan?.facilityPhysical.get(fid) || 0;
-      const limit = facLimitMap[fid];
-      const cap = limit?.cap;
-      const hasCap = cap != null;
-      const facility = facilityTypeById[fid];
-      const facName = limit?.name || facility?.name || fid;
-      const over = hasCap && physical > cap + 1e-9;
-      const power = effective * (facility?.power || 0);
-      const countText = hasCap ? `${displayCount(effective)} / ${cap}u` : `${displayCount(effective)}u`;
-      const bins = plan?.binsByFacility.get(fid) || [];
-      const isMulti = (facility?.cacheSlots ?? 1) > 1;
-      let bodyHtml;
-      facilityUpdates.set(fid, {
-        over,
-        countText,
-        powerText: `${fmt(power)} power`,
-        modeText: roundUpFacilities ? 'physical' : 'theoretical',
-        title: `${physical} whole placement(s); ${load.toFixed(3)} slot/pickup load`,
-      });
-
-      if (isMulti && bins.length) {
-        bodyHtml = '<div class="fac-bins">' + bins.slice().sort((a, b) =>
-          b.buildingCount - a.buildingCount || b.recipeIds.length - a.recipeIds.length).map((bin, binIndex) => {
-          const total = bin.recipeIds.reduce((sum, rid) => sum + (bin.active.get(rid) || 0), 0) || 1;
-          const mean = total / Math.max(1, bin.recipeIds.length);
-          const binCount = roundUpFacilities ? bin.buildingCount : mean;
-          const segs = bin.recipeIds.map((rid, si) => {
-            const recipe = recipeById[rid];
-            const active = bin.active.get(rid) || 0;
-            const display = _recipeDisplayFlow(recipe, active);
-            const item = display.itemId ? itemById[display.itemId] : null;
-            const action = display.direction === 'input' ? ' consumed' : '';
-            const image = item?.iconFile ? `<img src="assets/icons/items/${item.iconFile}">` : '';
-            const liveKey = `${fid}:b${binIndex}:s${si}`;
-            segmentUpdates.set(liveKey, {
-              width: `${(active / total * 100).toFixed(2)}%`,
-              tip: `${item?.name || rid}${action}: ${display.rate.toFixed(1)}/min`,
-            });
-            return `<div class="fac-bin-seg" data-live-segment="${liveKey}" style="width:${(active / total * 100).toFixed(2)}%;border-bottom-color:${FAC_COLORS[si % FAC_COLORS.length]};" data-tip="${item?.name || rid}${action}: ${display.rate.toFixed(1)}/min" data-icon="${item?.iconFile || ''}">${image}</div>`;
-          }).join('');
-          const binKey = `${fid}:b${binIndex}`;
-          binCountUpdates.set(binKey, `×${displayCount(binCount)}`);
-          return `<div class="fac-bin-row"><span class="fac-bin-count" data-live-bin="${binKey}">×${displayCount(binCount)}</span><div class="fac-bin-track">${segs}</div></div>`;
-        }).join('') + '</div>';
-      } else {
-        const segments = plan?.facilitySegments.get(fid) || [];
-        const denominator = Math.max(load, hasCap ? cap : 0, 1e-9);
-        const segHtml = segments.map((segment, si) => {
-          const item = segment.itemId ? itemById[segment.itemId] : null;
-          const action = segment.direction === 'input' ? ' consumed'
-            : segment.direction === 'source' ? ' supplied'
-            : segment.direction === 'power' ? ' burned'
-            : '';
-          const width = Math.min(100, segment.contrib / denominator * 100);
-          const liveKey = `${fid}:s${si}`;
-          const tip = `${item?.name || '?'}${action}: ${segment.rate.toFixed(1)}/min · ${segment.contrib.toFixed(2)}u`;
-          segmentUpdates.set(liveKey, { width: `${width.toFixed(2)}%`, tip });
-          return `<div class="fac-seg" data-live-segment="${liveKey}" style="width:${width.toFixed(2)}%;background:${FAC_COLORS[si % FAC_COLORS.length]};" data-tip="${tip}" data-icon="${item?.iconFile || ''}"></div>`;
-        }).join('');
-        bodyHtml = `<div class="fac-seg-track">${segHtml}</div>`;
-      }
-
-      html += `<div class="fac-card ${over ? 'fac-card-over' : ''}" data-facility-id="${fid}" title="${physical} whole placement(s); ${load.toFixed(3)} slot/pickup load">
-        <div class="fac-card-header">
-          ${facIcon(fid)}
-          <span class="fac-card-name">${facName}</span>
-          <span class="fac-card-count ${over ? 'td-neg' : ''}">${countText}</span>
-        </div>
-        <div class="fac-card-meta"><span>${roundUpFacilities ? 'physical' : 'theoretical'}</span><span>${fmt(power)} power</span></div>
-        ${bodyHtml}
-      </div>`;
-    });
-    html += '</div></section>';
-  }
-
-  const usageStructure = JSON.stringify({
-    hasPlan: !!plan,
-    roundUpFacilities,
-    showMeta: !!(autoMetaTransfer || plan?.metastorageImport),
-    metaItem: plan?.metastorageImport?.itemId || '',
-    resources: resourceStructure,
-    facilities: facilityStructure,
-  });
-
-  if (incremental && el.dataset.usageStructure === usageStructure) {
-    if (plan) {
-      const kpis = {
-        facilities: displayCount(plan.totalFacilities),
-        draw: fmt(plan.totalPowerConsumption),
-        generated: fmt(plan.totalPowerGeneration),
-        balance: `${plan.netPower >= 0 ? '+' : ''}${fmt(plan.netPower)}`,
-      };
-      Object.entries(kpis).forEach(([key, value]) => {
-        const strong = el.querySelector(`[data-usage-kpi="${key}"] strong`);
-        if (!strong) return;
-        strong.textContent = value;
-        if (key === 'balance') strong.className = plan.netPower >= 0 ? 'td-pos' : 'td-neg';
-      });
-    }
-
-    const resourceRows = new Map([...el.querySelectorAll('[data-resource-id]')]
-      .map(row => [row.dataset.resourceId, row]));
-    resourceUpdates.forEach((update, itemId) => {
-      const row = resourceRows.get(itemId);
-      if (!row) return;
-      const label = row.querySelector('.res-bar-label');
-      const track = row.querySelector('.res-flow-track');
-      if (label) label.title = update.tip;
-      if (track) track.title = update.tip;
-      const local = row.querySelector('.res-flow-local');
-      const imported = row.querySelector('.res-flow-import');
-      const consumed = row.querySelector('.res-flow-half.consumed > span');
-      const nums = row.querySelector('.res-bar-nums');
-      if (local) local.style.width = `${update.localPct.toFixed(2)}%`;
-      if (imported) imported.style.width = `${update.importPct.toFixed(2)}%`;
-      if (consumed) {
-        consumed.style.width = `${update.usePct.toFixed(2)}%`;
-        consumed.className = update.over ? 'bar-over' : 'res-flow-consumed';
-      }
-      if (nums) {
-        nums.textContent = update.nums;
-        nums.className = `res-bar-nums ${update.over ? 'td-neg' : ''}`;
-      }
-    });
-
-    if (metaSummaryHtml) {
-      const currentMeta = el.querySelector('.meta-transfer-row');
-      if (currentMeta) currentMeta.outerHTML = metaSummaryHtml;
-    }
-
-    const facilityCards = new Map([...el.querySelectorAll('[data-facility-id]')]
-      .map(card => [card.dataset.facilityId, card]));
-    facilityUpdates.forEach((update, facilityId) => {
-      const card = facilityCards.get(facilityId);
-      if (!card) return;
-      card.className = `fac-card ${update.over ? 'fac-card-over' : ''}`;
-      card.title = update.title;
-      const count = card.querySelector('.fac-card-count');
-      if (count) {
-        count.textContent = update.countText;
-        count.className = `fac-card-count ${update.over ? 'td-neg' : ''}`;
-      }
-      const meta = card.querySelectorAll('.fac-card-meta span');
-      if (meta[0]) meta[0].textContent = update.modeText;
-      if (meta[1]) meta[1].textContent = update.powerText;
-    });
-
-    const liveSegments = new Map([...el.querySelectorAll('[data-live-segment]')]
-      .map(segment => [segment.dataset.liveSegment, segment]));
-    segmentUpdates.forEach((update, key) => {
-      const segment = liveSegments.get(key);
-      if (!segment) return;
-      segment.style.width = update.width;
-      segment.dataset.tip = update.tip;
-    });
-    const liveBins = new Map([...el.querySelectorAll('[data-live-bin]')]
-      .map(bin => [bin.dataset.liveBin, bin]));
-    binCountUpdates.forEach((value, key) => {
-      const count = liveBins.get(key);
-      if (count) count.textContent = value;
-    });
-    plan?.packed.warnings.forEach(w => console.warn('[packBins]', w));
-    return;
-  }
-
-  el.innerHTML = html;
-  el.dataset.usageStructure = usageStructure;
-  plan?.packed.warnings.forEach(w => console.warn('[packBins]', w));
-
-  let tt = document.getElementById('fac-tooltip');
-  if (!tt) {
-    tt = document.createElement('div');
-    tt.id = 'fac-tooltip';
-    document.body.appendChild(tt);
-  }
-  if (!el.dataset.tooltipBound) {
-    el.dataset.tooltipBound = '1';
-    el.addEventListener('mouseover', e => {
-      const seg = e.target.closest('[data-tip]');
-      if (!seg) return;
-      const iconFile = seg.dataset.icon;
-      tt.innerHTML = iconFile
-        ? `<img src="assets/icons/items/${iconFile}" style="width:16px;height:16px;object-fit:contain;vertical-align:middle;margin-right:4px;"> ${seg.dataset.tip}`
-        : seg.dataset.tip;
-      tt.style.display = 'block';
-    });
-    el.addEventListener('mousemove', e => {
-      if (tt.style.display === 'none') return;
-      tt.style.left = (e.clientX + 12) + 'px';
-      tt.style.top = (e.clientY - 28) + 'px';
-    });
-    el.addEventListener('mouseout', e => {
-      if (e.target.closest('[data-tip]')) tt.style.display = 'none';
-    });
-  }
 }
 
 /* Solver core (logS, updateSlidersInPlace, runSolver) → solver_pipeline.js § 7 */
@@ -2477,7 +2146,7 @@ function loadSnapshot(id) {
   // input first, so the input — which survives across re-renders inside
   // its container — must be updated before computeSummary runs.
   const oc = document.getElementById('outpost-cost');
-  if (oc) oc.value = outpostCostDefault.toLocaleString('en', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+  if (oc) oc.value = outpostCostDefault.toLocaleString('en', { maximumFractionDigits: 1 });
 
   tempPinnedId = null;
   _lastGraph = null;
@@ -2499,13 +2168,14 @@ function deleteSnapshot(id) {
   if (!snaps.length) switchTab('main'); else renderSavedTab();
 }
 
+// One compact row per snapshot — name, when, what it makes, net profit, Load —
+// that expands to its full product table. Deleting asks first.
 function renderSavedTab() {
   const el = document.getElementById('saved-list');
   const snaps = loadSnapshots();
-  if (!snaps.length) { el.innerHTML = '<div class="empty-state">No saved productions yet</div>'; return; }
+  if (!snaps.length) { el.innerHTML = '<div class="empty-state">No saved productions yet. Use “Save Production” under the product table.</div>'; return; }
   const gridCols = sumGridCols();
-  const cardW = sumGridWidth();
-  el.innerHTML = snaps.map(snap => {
+  el.innerHTML = snaps.slice().reverse().map(snap => {
     const canLoad = !!snap.state;
     const productRowsHTML = snap.rows.map((r, rowIndex) => {
       const lockMark = r.locked
@@ -2521,14 +2191,20 @@ function renderSavedTab() {
       { label: 'Outpost bill', labelStyle: 'color:var(--text2);', valueCls: 'sg-right td-neg', valueHTML: snap.fixedCost ? `-${fmt(snap.fixedCost)}` : '-' },
       { label: 'Net profit', valueCls: `sg-right ${snap.netHr >= 0 ? 'td-pos' : 'td-neg'}`, valueHTML: `${snap.netHr >= 0 ? '+' : ''}${fmt(snap.netHr)}` },
     ];
-    const actionHTML = canLoad
-      ? `<button class="btn-load-snapshot" onclick="loadSnapshot('${snap.id}')">Load Production</button>`
-      : `<span style="font-size:11px;color:var(--text3);">Legacy snapshot (no saved inputs to load)</span>`;
-    return `<div class="snap-card result-table-wrap" style="max-width:${cardW}px;">
-      <div class="panel-head" style="background:var(--accent);">
-        <span class="panel-title" style="color:var(--accent-fg);">${snap.name}</span>
-        <button class="icon-btn del" onclick="deleteSnapshot('${snap.id}')" style="margin-left:auto;color:var(--accent-fg);" title="Delete snapshot">✕</button>
-      </div>
+    const when = snap.date ? new Date(snap.date).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' }) : '';
+    const icons = snap.rows.slice(0, 6).map(r => iconImgHTML(r.iconFile, r.fillIcon, 'snap-ico')).join('');
+    return `<details class="snap-row">
+      <summary>
+        <i data-lucide="chevron-right" class="snap-caret"></i>
+        <span class="snap-name">${_esc(snap.name)}</span>
+        <span class="snap-when">${_esc(when)}</span>
+        <span class="snap-icons">${icons}${snap.rows.length > 6 ? `<span class="snap-more">+${snap.rows.length - 6}</span>` : ''}</span>
+        <span class="snap-net ${snap.netHr >= 0 ? 'td-pos' : 'td-neg'}">${snap.netHr >= 0 ? '+' : ''}${fmt(snap.netHr)}<small>/hr</small></span>
+        ${canLoad
+          ? `<button type="button" class="btn-load-snapshot" onclick="event.preventDefault();loadSnapshot('${snap.id}')">Load</button>`
+          : '<span class="snap-legacy">No inputs saved</span>'}
+        <button type="button" class="snap-del" onclick="event.preventDefault();deleteSnapshotConfirm('${snap.id}')" aria-label="Delete ${_esc(snap.name)}"><i data-lucide="trash-2"></i></button>
+      </summary>
       <div class="sum-grid-scroll"><div class="sum-grid" style="grid-template-columns:${gridCols}">
         <div class="sg-cell sg-head">Product</div>
         <div class="sg-cell sg-head">Per minute</div>
@@ -2536,11 +2212,14 @@ function renderSavedTab() {
         <div class="sg-cell sg-head sg-right">Bill / hour</div>
         ${productRowsHTML}
         ${buildSumTotalRows(totals)}
-        <div class="sg-cell sg-save-row" style="grid-column:1/-1;">${actionHTML}</div>
       </div></div>
-    </div>`;
+    </details>`;
   }).join('');
   if (typeof lucide !== 'undefined') lucide.createIcons({ el });
+}
+function deleteSnapshotConfirm(id) {
+  const snap = loadSnapshots().find(s => s.id === id);
+  if (snap && confirm(`Delete "${snap.name}"? This can't be undone.`)) deleteSnapshot(id);
 }
 
 /* ═══════════════════════════════════════════════
