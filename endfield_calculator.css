@@ -2806,7 +2806,7 @@ tr:hover td { background: rgba(255,255,255,.02); }
   cursor: pointer; text-decoration: underline; text-decoration-color: var(--border2); text-underline-offset: 3px;
 }
 .uv-link:hover { color: var(--text); }
-.uv-seg button:focus-visible, .uv-link:focus-visible, .uv-caret:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.uv-seg button:focus-visible, .uv-link:focus-visible, .uv-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
 .uv-cap { display: inline-flex; align-items: center; gap: 0.3125rem; font-size: 0.6875rem; color: var(--text2); }
 .uv-cap-bar { width: 2.5rem; height: 0.25rem; border-radius: 2px; background: var(--bg-raised); overflow: hidden; }
@@ -2860,14 +2860,21 @@ tr:hover td { background: rgba(255,255,255,.02); }
 .uv-nm { display: flex; align-items: center; gap: 0.3125rem; min-width: 0; align-self: stretch; }
 .uv-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .uv-guide { flex: none; width: 0.75rem; align-self: stretch; border-left: 1px solid var(--border); margin-left: 0.375rem; }
-.uv-caret {
-  flex: none; width: 0.875rem; height: 0.875rem; display: grid; place-items: center; padding: 0;
-  background: none; border: 0; border-radius: 3px; color: var(--text3); cursor: pointer;
+/* A row's arrow, icon and name are one control (.uv-toggle): click any of them
+   to open or close the row. Anywhere else on the row pins its trace. A row
+   with nothing under it keeps the three in place, without the control. */
+.uv-trow:not(.head) { cursor: pointer; }
+.uv-toggle {
+  display: flex; align-items: center; gap: 0.3125rem; min-width: 0; align-self: stretch;
+  margin: 0 0 0 -0.1875rem; padding: 0 0.3125rem 0 0.1875rem;
+  background: none; border: 0; border-radius: 3px; font: inherit; color: inherit; text-align: left;
 }
-.uv-caret:hover { color: var(--text); background: var(--bg-raised); }
+button.uv-toggle { cursor: pointer; }
+button.uv-toggle:hover { background: var(--bg-raised); }
+button.uv-toggle:hover .uv-caret { color: var(--text); }
+.uv-caret { flex: none; width: 0.875rem; height: 0.875rem; display: grid; place-items: center; color: var(--text3); }
 .uv-caret svg { width: 0.5625rem; height: 0.5625rem; transition: transform 0.12s; }
-.uv-caret[aria-expanded="true"] svg { transform: rotate(90deg); }
-.uv-caret.leaf { visibility: hidden; }
+.uv-toggle[aria-expanded="true"] .uv-caret svg { transform: rotate(90deg); }
 .uv-rate { text-align: right; white-space: nowrap; }
 .uv-faccol { display: flex; align-items: center; min-width: 0; overflow: hidden; }
 .uv-fac { display: inline-flex; align-items: center; gap: 0.25rem; white-space: nowrap; color: var(--text2); }
@@ -2883,6 +2890,37 @@ tr:hover td { background: rgba(255,255,255,.02); }
 .uv-tree.focusing .uv-trow.is-same { opacity: 1; box-shadow: inset 3px 0 0 #c084fc; }
 .uv-tree.focusing .uv-trow.is-hover,
 .uv-tree.focusing .uv-trow.is-fac { opacity: 1; background: color-mix(in srgb, var(--accent) 12%, transparent); box-shadow: inset 3px 0 0 var(--accent); }
+/* A pinned row: framed, and a shade stronger than a row merely traced. */
+.uv-tree.focusing .uv-trow.is-pin {
+  background: color-mix(in srgb, var(--accent) 24%, transparent);
+  box-shadow: inset 3px 0 0 var(--accent), inset 0 0 0 1px color-mix(in srgb, var(--accent) 70%, transparent);
+}
+.uv-fb-pin { margin: 0; color: var(--accent); }
+/* The row a building is stepped to, among the rows it lights in the accent:
+   a colour of its own (--step, used nowhere else in the tree), a wider edge
+   and a frame. The building's line and its place counter in the details list
+   wear the same colour. */
+.uv-tree-body { --step: #38bdf8; }
+.uv-tree.focusing .uv-trow.is-active {
+  opacity: 1;
+  background: color-mix(in srgb, var(--step) 20%, transparent);
+  box-shadow: inset 5px 0 0 var(--step), inset 0 0 0 1px var(--step);
+}
+/* Above the building list: what it is sorted by, and which way up. */
+.uv-fb-sort { display: flex; align-items: stretch; gap: 0.3125rem; margin: 0.125rem 0 0.375rem; }
+.uv-fb-dir {
+  min-width: 1.5rem; padding: 0 0.375rem;
+  border: 1px solid var(--border); border-radius: 0.3125rem; background: var(--bg-panel);
+  font: inherit; font-size: 0.6875rem; line-height: 1; color: var(--text2); cursor: pointer;
+}
+.uv-fb-dir:hover { color: var(--text); border-color: var(--border2); }
+.uv-fb-dir:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+/* Buildings in the details list are buttons: hover lights their rows, a click
+   steps through them, with the place kept beside the name. */
+.uv-fb-fac { width: 100%; border: 0; background: none; font: inherit; color: inherit; text-align: left; cursor: pointer; }
+.uv-fb-fac:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.uv-fb-fac.active { background: color-mix(in srgb, var(--step) 16%, transparent); box-shadow: inset 2px 0 0 var(--step); color: var(--text); }
+.uv-fb-step { margin-left: auto; padding-right: 0.375rem; color: var(--step); white-space: nowrap; }
 .uv-trunc { padding: 0.5rem 0.625rem; font-size: 0.625rem; color: var(--text3); }
 .uv-focusbar {
   display: flex; flex-direction: column; gap: 0.625rem; min-width: 0; overflow-y: auto;
@@ -3143,16 +3181,16 @@ tr:hover td { background: rgba(255,255,255,.02); }
    flush side by side). */
 @media (pointer: coarse) {
   .tab, .top-btn, .open-calc-btn, .phase-btn, .icon-btn, .side-toggle, .tog-wrap, .ug-ctl, .ug-btn, .uv-seg button, .help-link,
-  .uv-caret, .uv-link, .region-pill, .btn-load-snapshot, .btn-save-snapshot { position: relative; }
+  .uv-link, .region-pill, .btn-load-snapshot, .btn-save-snapshot { position: relative; }
   .tab::after, .top-btn::after, .open-calc-btn::after, .phase-btn::after, .uv-seg button::after,
   .icon-btn::after, .side-toggle::after, .tog-wrap::before, .ug-ctl::after, .ug-btn::after, .help-link::after,
-  .uv-caret::after, .uv-link::after, .region-pill::after, .btn-load-snapshot::after, .btn-save-snapshot::after {
+  .uv-link::after, .region-pill::after, .btn-load-snapshot::after, .btn-save-snapshot::after {
     content: '';
     position: absolute;
     inset: -7px 0;
   }
   .phase-btn::after { inset: -8px 0; }
-  .icon-btn::after, .side-toggle::after, .ug-ctl::after, .uv-caret::after { inset: -6px; }
+  .icon-btn::after, .side-toggle::after, .ug-ctl::after { inset: -6px; }
   .uv-link::after { inset: -4px -2px; }
   .region-pill::after { inset: -7px 0; }
   .btn-load-snapshot::after, .btn-save-snapshot::after { inset: -2px 0; }

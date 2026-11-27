@@ -562,7 +562,33 @@ function renderUsageKpis(plan) {
 
 /* ── §5  TREE VIEW ────────────────────────────────────────────── */
 
-const _uvTree = { mode: 'products', open: new Set(), seeded: new Set(), hoverKey: null, model: null };
+// hoverKey: the row being traced. pinKey: a row clicked to hold its trace
+// while the pointer goes elsewhere. fac: the building type being stepped
+// through from the details list, { fid, i } with i the row it is on.
+const _uvTree = { mode: 'products', open: new Set(), seeded: new Set(), hoverKey: null, pinKey: null, fac: null, model: null };
+
+// How the details list orders its buildings: by how many the plan has, or by
+// name, either way up. A UI preference, kept like the active tab.
+const UV_FAC_SORT_KEY = 'epc_tree_fac_sort';
+const _uvFacSort = (() => {
+  let v = null;
+  try { v = JSON.parse(localStorage.getItem(UV_FAC_SORT_KEY)); } catch {}
+  return { by: v?.by === 'name' ? 'name' : 'count', dir: v?.dir === 'asc' ? 'asc' : v?.dir === 'desc' ? 'desc' : v?.by === 'name' ? 'asc' : 'desc' };
+})();
+function uvSetFacSort(by, dir) {
+  // Picking a column starts it the usual way up: most first, or A to Z.
+  _uvFacSort.dir = dir || (by === _uvFacSort.by ? _uvFacSort.dir : by === 'name' ? 'asc' : 'desc');
+  _uvFacSort.by = by;
+  try { localStorage.setItem(UV_FAC_SORT_KEY, JSON.stringify(_uvFacSort)); } catch {}
+}
+function uvSortFacs(list) {   // [[facilityId, count], ...]
+  const name = fid => facilityTypeById[fid]?.name || fid;
+  const byName = (a, b) => name(a[0]).localeCompare(name(b[0]));
+  const flip = _uvFacSort.dir === 'asc' ? 1 : -1;
+  return list.slice().sort(_uvFacSort.by === 'name'
+    ? (a, b) => flip * byName(a, b)
+    : (a, b) => flip * (a[1] - b[1]) || byName(a, b));
+}
 const UV_TREE_ROW_LIMIT = 2500;
 const UV_CARET = '<svg viewBox="0 0 10 10" aria-hidden="true"><path d="M3 1.5 7 5 3 8.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 
@@ -681,6 +707,39 @@ function uvTreeFlowChildren(model, node, n, child, out) {
   return out;
 }
 
+// The building types behind one tree row: what its Facility cell shows. In
+// products mode that is the branch's own sources (under defrag a branch may
+// use only some of an item's producers); in raw mode, everything that makes
+// the item.
+function uvTreeNodeFacs(model, node) {
+  if (node.kind === 'power') return ['power_station_1'];
+  if (node.kind === 'disposal') return [...new Set(model.disposalRecipes.map(r => r.facilityId))];
+  const n = model.items.get(node.id);
+  if (!n || node.kind !== 'item') return [];
+  if (n.raw) return rawMaterialSourcesDB[n.id]?.facilityId ? [rawMaterialSourcesDB[n.id].facilityId] : [];
+  if (n.leaf) return [];
+  const made = _uvTree.mode === 'products' && n.gen > 1e-12
+    ? usageSourcesFor(model, n, node.q, uvTreeSinkOf(node)).parts.map(p => p.r)
+    : n.producers.map(p => p.r);
+  return [...new Set(made.map(r => r.facilityId))];
+}
+
+// Every row a building type is behind, as row keys in tree order, whether or
+// not its branch is open right now.
+function uvTreeFacKeys(model, fid) {
+  const keys = [];
+  let budget = UV_TREE_ROW_LIMIT;
+  const walk = (node, path) => {
+    if (budget-- <= 0) return;
+    if (uvTreeNodeFacs(model, node).includes(fid)) keys.push(node.key);
+    if (!uvTreeHasKids(model, node)) return;
+    const next = new Set(path).add(node.id);
+    uvTreeChildren(model, node, next).forEach(c => walk(c, next));
+  };
+  uvTreeRoots(model).forEach(r => walk(r, new Set()));
+  return keys;
+}
+
 // Facility counts behind a set of usageSourcesFor parts, largest first.
 function uvSourceFacilities(parts) {
   const m = new Map();
@@ -780,8 +839,14 @@ function uvTreeRowHTML(model, { node, depth, hasKids, open, path }) {
     }
   }
   const label = node.kind === 'byproduct' ? `from ${info.name}` : info.name;
-  return `<div class="uv-trow${depth === 0 ? ' root' : ''}" data-key="${_esc(node.key)}" data-id="${_esc(node.id)}" data-fac="${n ? _esc((n.producers[0]?.r.facilityId) || (rawMaterialSourcesDB[n.id]?.facilityId) || '') : ''}" data-facs="${n ? _esc(n.producers.map(p => p.r.facilityId).join(' ')) : ''}">
-    <span class="uv-nm">${guides}<button type="button" class="uv-caret${hasKids ? '' : ' leaf'}" aria-expanded="${open}" ${hasKids ? '' : 'tabindex="-1"'} aria-label="${open ? 'Collapse' : 'Expand'} ${_esc(info.name)}">${UV_CARET}</button>${uvIconHTML(model, node.id)}<span class="uv-label">${_esc(label)}</span>${tags}</span>
+  // Arrow, icon and name are one control: the row's expand / collapse switch.
+  // A row with nothing under it has no switch, just the same three in place.
+  const name = `<span class="uv-caret">${hasKids ? UV_CARET : ''}</span>${uvIconHTML(model, node.id)}<span class="uv-label">${_esc(label)}</span>`;
+  const handle = hasKids
+    ? `<button type="button" class="uv-toggle" aria-expanded="${open}" aria-label="${open ? 'Collapse' : 'Expand'} ${_esc(info.name)}">${name}</button>`
+    : `<span class="uv-toggle leaf">${name}</span>`;
+  return `<div class="uv-trow${depth === 0 ? ' root' : ''}" data-key="${_esc(node.key)}" data-id="${_esc(node.id)}" data-facs="${_esc(uvTreeNodeFacs(model, node).join(' '))}">
+    <span class="uv-nm">${guides}${handle}${tags}</span>
     <span class="uv-rate">${rateHtml}</span>
     <span class="uv-faccol">${facHtml}</span>
     <span class="uv-share" title="${_esc(barTip)}"><i style="width:${Math.min(100, barW).toFixed(1)}%"></i></span>
@@ -818,13 +883,13 @@ function renderUsageTree(host, model, incremental) {
   const tree = wrap.querySelector('.uv-tree');
   tree.scrollTop = prevScroll;
   uvBindTree(wrap, model);
-  uvTreeFocus(_uvTree.hoverKey);
+  uvTreeFocus(_uvTree.pinKey || _uvTree.hoverKey);
 }
 
 function uvBindTree(wrap, model) {
   const rerender = () => renderUsageTree(wrap.parentElement, _uvTree.model, false);
   wrap.querySelectorAll('[data-tree-mode]').forEach(b => b.addEventListener('click', () => {
-    _uvTree.mode = b.dataset.treeMode; _uvTree.hoverKey = null;
+    _uvTree.mode = b.dataset.treeMode; _uvTree.hoverKey = _uvTree.pinKey = _uvTree.fac = null;
     wrap.querySelector('.uv-tree').scrollTop = 0;
     rerender();
   }));
@@ -845,32 +910,106 @@ function uvBindTree(wrap, model) {
     rerender();
   });
   const tree = wrap.querySelector('.uv-tree');
+  // A click on a row's name (arrow, icon, label) opens or closes it; a click
+  // anywhere else on the row pins its trace, and again releases it.
   tree.addEventListener('click', e => {
-    const btn = e.target.closest('.uv-caret');
-    if (!btn || btn.classList.contains('leaf')) return;
-    const key = `${_uvTree.mode}:${btn.closest('.uv-trow').dataset.key}`;
-    if (_uvTree.open.has(key)) _uvTree.open.delete(key); else _uvTree.open.add(key);
-    rerender();
-    wrap.querySelector(`.uv-trow[data-key="${CSS.escape(btn.closest('.uv-trow').dataset.key)}"] .uv-caret`)?.focus();
+    const row = e.target.closest('.uv-trow:not(.head)');
+    if (!row) return;
+    const rowKey = row.dataset.key;
+    if (e.target.closest('button.uv-toggle')) {
+      const key = `${_uvTree.mode}:${rowKey}`;
+      if (_uvTree.open.has(key)) _uvTree.open.delete(key); else _uvTree.open.add(key);
+      rerender();
+      wrap.querySelector(`.uv-trow[data-key="${CSS.escape(rowKey)}"] button.uv-toggle`)?.focus();
+      return;
+    }
+    if (String(window.getSelection?.() || '')) return;   // a drag to select text, not a click
+    _uvTree.fac = null;
+    _uvTree.pinKey = _uvTree.pinKey === rowKey ? null : rowKey;
+    uvTreeFocus(rowKey);
   });
+  // While a row is pinned, or a building is being stepped through, the trace
+  // stays where it was put instead of following the pointer.
+  const held = () => !!(_uvTree.pinKey || _uvTree.fac);
   tree.addEventListener('mouseover', e => {
+    if (held()) return;
     const row = e.target.closest('.uv-trow:not(.head)');
     if (row && row.dataset.key !== _uvTree.hoverKey) uvTreeFocus(row.dataset.key);
   });
-  tree.addEventListener('mouseleave', () => uvTreeFocus(null));
+  tree.addEventListener('mouseleave', () => { if (!held()) uvTreeFocus(null); });
   tree.addEventListener('focusin', e => {
+    if (held()) return;
     const row = e.target.closest('.uv-trow:not(.head)');
     if (row) uvTreeFocus(row.dataset.key);
   });
 }
 
-// Light up the rows made by one building type (hover on the details list).
-function uvTreeFacFocus(fid) {
+// Esc lets go of a pinned row or a building being stepped through.
+document.addEventListener('keydown', e => {
+  if (e.key !== 'Escape' || usageView !== 'tree' || !(_uvTree.pinKey || _uvTree.fac)) return;
+  if (document.querySelector('.page.modal.open')) return;
+  _uvTree.pinKey = _uvTree.fac = null;
+  uvTreeFocus(null);
+});
+
+// Light up the rows one building type is behind (hover on the details list),
+// with `activeKey` the row a step is on, if this is the building being
+// stepped through.
+function uvTreeFacFocus(fid, activeKey = null) {
   const tree = document.querySelector('#usage-view .uv-tree');
   if (!tree) return;
   tree.classList.toggle('focusing', !!fid);
-  tree.querySelectorAll('.uv-trow:not(.head)').forEach(r =>
-    r.classList.toggle('is-fac', !!fid && (` ${r.dataset.facs} `.includes(` ${fid} `) || r.dataset.fac === fid)));
+  tree.querySelectorAll('.uv-trow:not(.head)').forEach(r => {
+    r.classList.toggle('is-active', !!fid && activeKey != null && r.dataset.key === activeKey);
+    r.classList.toggle('is-fac', !!fid && ` ${r.dataset.facs} `.includes(` ${fid} `));
+  });
+}
+
+// A click on a building in the details list: step to the next row it is
+// behind, round and round. The row is brought on screen, opening the branches
+// above it if they are folded, and marked as the active one among the rows
+// the building lights up.
+function uvTreeFacStep(fid) {
+  const model = _uvTree.model;
+  const wrap = document.querySelector('#usage-view .uv-tree-wrap');
+  if (!model || !wrap) return;
+  const keys = uvTreeFacKeys(model, fid);
+  const at = _uvTree.fac?.fid === fid ? _uvTree.fac.i + 1 : 0;
+  _uvTree.pinKey = _uvTree.hoverKey = null;
+  _uvTree.fac = { fid, i: keys.length ? at % keys.length : 0, n: keys.length };
+  const key = keys[_uvTree.fac.i];
+  let opened = false;
+  if (key) {
+    const parts = key.split('>');
+    parts.slice(0, -1).forEach((_, i) => {
+      const k = `${_uvTree.mode}:${parts.slice(0, i + 1).join('>')}`;
+      if (!_uvTree.open.has(k)) { _uvTree.open.add(k); opened = true; }
+    });
+  }
+  if (opened) renderUsageTree(wrap.parentElement, model, false);
+  else uvTreeFocus(null);
+  // Keep the keyboard's place: either path rebuilt the list.
+  document.querySelector(`#usage-view .uv-focusbar [data-fac="${CSS.escape(fid)}"]`)?.focus({ preventScroll: true });
+}
+
+// Draw the building being stepped through: its rows lit, the current one
+// marked, and (`scroll`, for a step or a redraw, not for a passing hover)
+// scrolled to if it is out of view.
+function uvTreeFacApply(scroll = true) {
+  const fac = _uvTree.fac;
+  const tree = document.querySelector('#usage-view .uv-tree');
+  if (!fac || !tree || !_uvTree.model) return;
+  const keys = uvTreeFacKeys(_uvTree.model, fac.fid);
+  fac.n = keys.length;
+  if (fac.i >= keys.length) fac.i = 0;
+  uvTreeFacFocus(fac.fid, keys[fac.i] ?? null);
+  const row = scroll && keys.length ? tree.querySelector(`.uv-trow[data-key="${CSS.escape(keys[fac.i])}"]`) : null;
+  if (!row) return;
+  const box = tree.getBoundingClientRect(), r = row.getBoundingClientRect();
+  const headH = tree.querySelector('.uv-trow.head')?.getBoundingClientRect().height || 0;
+  const smooth = !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (r.top < box.top + headH || r.bottom > box.bottom)
+    row.scrollIntoView({ block: 'center', behavior: smooth ? 'smooth' : 'auto' });
 }
 
 function uvTreeFocus(key) {
@@ -881,30 +1020,62 @@ function uvTreeFocus(key) {
   const tree = wrap.querySelector('.uv-tree');
   const bar = wrap.querySelector('.uv-focusbar');
   const rows = tree.querySelectorAll('.uv-trow:not(.head)');
-  rows.forEach(r => r.classList.remove('is-hover', 'is-path', 'is-same', 'is-sub', 'is-fac'));
+  rows.forEach(r => r.classList.remove('is-hover', 'is-path', 'is-same', 'is-sub', 'is-fac', 'is-pin', 'is-active'));
   if (!key || !tree.querySelector(`.uv-trow[data-key="${CSS.escape(key)}"]`)) {
+    // Nothing to trace (or the pinned row is gone, folded away or dropped by
+    // a new plan).
+    _uvTree.pinKey = null;
     tree.classList.remove('focusing');
-    // Idle: how to read the tree, then the building list (hover to find).
-    const buildings = [...model.plan.facilityEffective.entries()]
-      .filter(([, v]) => v > 1e-9).sort((a, b) => b[1] - a[1]);
-    bar.innerHTML = `<p class="uv-muted uv-fb-hint">${uvHover(true)} a row to trace it. A purple edge marks the same item in other branches. ${_uvTree.mode === 'products'
+    // Idle: how to read the tree, then the building list: hover one to light
+    // its rows, click to step through them.
+    const buildings = uvSortFacs([...model.plan.facilityEffective.entries()].filter(([, v]) => v > 1e-9));
+    const sortBtn = (by, label) => `<button type="button" data-fac-sort="${by}" aria-pressed="${_uvFacSort.by === by}">${label}</button>`;
+    const asc = _uvFacSort.dir === 'asc';
+    const dirLabel = _uvFacSort.by === 'name' ? (asc ? 'A to Z' : 'Z to A') : (asc ? 'Fewest first' : 'Most first');
+    const sortBar = `<div class="uv-fb-sort"><span class="uv-seg" role="group" aria-label="Sort buildings by">${sortBtn('count', 'Count')}${sortBtn('name', 'Name')}</span>`
+      + `<button type="button" class="uv-fb-dir" data-fac-dir="${asc ? 'desc' : 'asc'}" aria-label="${dirLabel}. Reverse the order" title="${dirLabel}">${asc ? '↑' : '↓'}</button></div>`;
+    const fac = _uvTree.fac;
+    if (fac) {   // a new plan may have changed how many rows it has
+      fac.n = uvTreeFacKeys(model, fac.fid).length;
+      if (fac.i >= fac.n) fac.i = 0;
+    }
+    bar.innerHTML = `<p class="uv-muted uv-fb-hint">${uvHover(true)} a row to trace it, click it to pin the trace. A purple edge marks the same item in other branches. ${_uvTree.mode === 'products'
       ? 'The share bar is how much of that item the branch takes.'
       : 'Numbers are in units of the raw material at the top of each branch.'}</p>
-      ${buildings.length ? `<div class="ug-sec"><h4>Buildings · ${uvHover(false)} to find</h4>${buildings.map(([fid, v]) =>
-        `<div class="ug-line ug-legend" data-fac="${_esc(fid)}">${uvFacIconHTML(fid)}<span class="ug-lname">${_esc(facilityTypeById[fid]?.name || fid)}</span><span class="uv-num">×${uvCount(v)}</span></div>`).join('')}</div>` : ''}`;
+      ${buildings.length ? `<div class="ug-sec"><h4>Buildings · ${uvHover(false)} to find, click to step through</h4>${sortBar}${buildings.map(([fid, v]) => {
+        const on = fac?.fid === fid;
+        return `<button type="button" class="ug-line ug-legend uv-fb-fac${on ? ' active' : ''}" data-fac="${_esc(fid)}" aria-pressed="${on}">${uvFacIconHTML(fid)}<span class="ug-lname">${_esc(facilityTypeById[fid]?.name || fid)}</span>${on ? `<span class="uv-fb-step uv-num">${fac.n ? `${fac.i + 1} / ${fac.n}` : 'no rows'}</span>` : ''}<span class="uv-num">×${uvCount(v)}</span></button>`;
+      }).join('')}</div>` : ''}`;
     bar.querySelectorAll('[data-fac]').forEach(row => {
-      row.addEventListener('mouseenter', () => uvTreeFacFocus(row.dataset.fac));
-      row.addEventListener('mouseleave', () => uvTreeFacFocus(null));
+      // Hovering the building being stepped through must not wipe the row it
+      // is on (the pointer sits on that line after every click); hovering
+      // another one previews its rows, then the step comes back.
+      row.addEventListener('mouseenter', () => {
+        if (_uvTree.fac?.fid === row.dataset.fac) uvTreeFacApply(false);
+        else uvTreeFacFocus(row.dataset.fac);
+      });
+      row.addEventListener('mouseleave', () => { if (_uvTree.fac) uvTreeFacApply(false); else uvTreeFacFocus(null); });
+      row.addEventListener('click', () => uvTreeFacStep(row.dataset.fac));
     });
+    // Re-sorting redraws the list; the control that was used keeps the focus.
+    bar.querySelectorAll('[data-fac-sort], [data-fac-dir]').forEach(b => b.addEventListener('click', () => {
+      if (b.dataset.facSort) uvSetFacSort(b.dataset.facSort);
+      else uvSetFacSort(_uvFacSort.by, b.dataset.facDir);
+      const again = b.dataset.facSort ? `[data-fac-sort="${b.dataset.facSort}"]` : '[data-fac-dir]';
+      uvTreeFocus(null);
+      document.querySelector(`#usage-view .uv-focusbar ${again}`)?.focus({ preventScroll: true });
+    }));
+    uvTreeFacApply();
     return;
   }
   const parts = key.split('>');
   const id = parts[parts.length - 1].replace(/^~/, '');
   const prefixes = new Set(parts.map((_, i) => parts.slice(0, i + 1).join('>')));
   let same = 0;
+  const pinned = key === _uvTree.pinKey;
   rows.forEach(r => {
     const k = r.dataset.key;
-    if (k === key) r.classList.add('is-hover');
+    if (k === key) r.classList.add('is-hover', ...(pinned ? ['is-pin'] : []));
     else if (prefixes.has(k)) r.classList.add('is-path');
     else if (k.startsWith(`${key}>`)) r.classList.add('is-sub');
     else if (r.dataset.id === id) { r.classList.add('is-same'); same++; }
@@ -922,7 +1093,8 @@ function uvTreeFocus(key) {
     ? uvItemDetailHTML(model, id, edges.filter(e => e.to === id), edges.filter(e => e.from === id),
       same ? `<div class="uv-muted">Also in ${same} other branch${same > 1 ? 'es' : ''} (purple).</div>` : '')
     : '';
-  bar.innerHTML = `<div class="ug-sec"><h4>Path</h4><div class="uv-crumbs">${crumbs}</div></div>${detail}`;
+  bar.innerHTML = `${pinned ? '<p class="uv-fb-pin">Pinned. Click the row again, or press Esc, to let go.</p>' : ''}`
+    + `<div class="ug-sec"><h4>Path</h4><div class="uv-crumbs">${crumbs}</div></div>${detail}`;
 }
 
 
