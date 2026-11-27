@@ -80,14 +80,14 @@
             <span class="prod-option-control">
               <span class="prod-option-label">Prioritize Unsellable</span>
               <label class="tog-wrap" onclick="event.stopPropagation()" title="Maximise production of zero-price items before optimising profit">
-                <input type="checkbox" class="tog-cb" id="prioritize-unsellable-toggle" onchange="handlePrioritizeUnsellableToggle()">
+                <input type="checkbox" class="tog-cb" id="prioritize-unsellable-toggle" aria-label="Prioritize Unsellable" onchange="handlePrioritizeUnsellableToggle()">
                 <span class="tog-track"></span>
               </label>
             </span>
             <span class="prod-option-control">
               <span class="prod-option-label" title="Automatically choose the one Valley IV item that gives this Wuling plan the best lossless Metastorage transfer within 1,500 TTV/hour.">Auto Meta Transfer</span>
               <label class="tog-wrap" onclick="event.stopPropagation()">
-                <input type="checkbox" class="tog-cb" id="auto-meta-toggle" onchange="handleAutoMetaToggle()">
+                <input type="checkbox" class="tog-cb" id="auto-meta-toggle" aria-label="Auto Meta Transfer" onchange="handleAutoMetaToggle()">
                 <span class="tog-track"></span>
               </label>
             </span>
@@ -165,6 +165,24 @@
                 autocomplete="off" oninput="filterFacTypeSearch()" onfocus="filterFacTypeSearch()">
             </div>
           </div>
+          <div class="prod-options-row forge-eff-row">
+            <label class="prod-option-label" for="forge-eff"
+              title="Items the Forges of Luminance convert per Xiragen they burn, across your whole forge build. It depends on the layout: the marks are the best layouts for one 65 × 65 region. Above 6.25 the forges are Bipolar. If you're unsure, leave it at 10.">Forge Efficiency:</label>
+            <a class="help-link" href="https://hikarin-dev.github.io/forge-array-layouts/" target="_blank" rel="noopener"
+              aria-label="How forge layouts set this number (opens Forge Array Layouts). If you're unsure, leave it at 10."
+              title="How forge layouts set this number: see Forge Array Layouts. If you're unsure, leave it at 10."><i data-lucide="circle-help"></i></a>
+            <input type="range" id="forge-eff" class="forge-eff-range" list="forge-eff-marks"
+              oninput="onForgeEffInput(this)" onchange="setForgeEfficiency(this.value)"
+              aria-describedby="forge-eff-caption">
+            <datalist id="forge-eff-marks"></datalist>
+            <input type="number" id="forge-eff-num" class="num-input forge-eff-num" inputmode="decimal"
+              aria-label="Forge efficiency, items per Xiragen"
+              onchange="setForgeEfficiency(this.value, true)" onkeydown="if (event.key === 'Enter') this.blur()">
+            <div class="forge-eff-foot">
+              <span class="forge-eff-caption" id="forge-eff-caption"></span>
+              <span class="forge-eff-unit">items per Xiragen</span>
+            </div>
+          </div>
         </div>
       </div>
 
@@ -224,8 +242,9 @@
       </div>
       <!-- Summary tab: a grid that fills the pane. Top row: what you sell
            (Products), what it draws (Raw materials), and what is left over
-           (Balance, Metastorage). Bottom row, full width: Buildings. Filled by
-           renderUsageOverview; the product table by renderSummaryTable. -->
+           (Balance, Metastorage) — the last two share one cell. Bottom row,
+           full width: Buildings. Filled by renderUsageOverview; the product
+           table by renderSummaryTable. -->
       <div class="ws-pane ws-overview" id="ws-summary" hidden>
         <section class="ov-area ov-a-products ov-sec">
           <header class="ov-head"><span class="panel-title">Products</span></header>
@@ -233,8 +252,10 @@
             <div id="summary-body" class="sum-grid-scroll"><div class="empty-state">No products added yet</div></div>
           </div>
         </section>
-        <div class="ov-area ov-a-raw" id="ov-raw"></div>
-        <div class="ov-area ov-a-side" id="ov-side"></div>
+        <div class="ov-area ov-a-col">
+          <div class="ov-a-raw" id="ov-raw"></div>
+          <div class="ov-a-side" id="ov-side"></div>
+        </div>
         <div class="ov-area ov-a-bld" id="ov-bld"></div>
       </div>
       <div id="usage-view" class="ws-pane usage-view" hidden></div>
@@ -262,13 +283,15 @@
       <div class="mat-page-head">
         <span class="panel-title" id="prices-title">Item Prices</span>
         <span class="page-head-hint">Set sell price per item — used by the LP objective</span>
-        <div id="price-profile-tabs" class="tabs price-profiles" title="Outpost price profile — each keeps its own edits"></div>
-        <div class="mat-search-wrap">
-          <input type="text" id="price-search-input" class="mat-search-input" placeholder="Add an item to price…"
-            autocomplete="off" oninput="filterPriceSearch()" onfocus="filterPriceSearch()">
-          <div id="price-search-dropdown" class="mat-search-dropdown"></div>
+        <div class="price-actions">
+          <div id="price-profile-tabs" class="tabs price-profiles" title="Outpost price profile — each keeps its own edits"></div>
+          <div class="mat-search-wrap">
+            <input type="text" id="price-search-input" class="mat-search-input" placeholder="Add an item to price…"
+              autocomplete="off" oninput="filterPriceSearch()" onfocus="filterPriceSearch()">
+            <div id="price-search-dropdown" class="mat-search-dropdown"></div>
+          </div>
+          <button id="price-reset-btn" class="btn-load-snapshot btn-quiet" onclick="resetPriceProfile()" disabled>Reset to defaults</button>
         </div>
-        <button id="price-reset-btn" class="btn-load-snapshot btn-quiet" onclick="resetPriceProfile()" disabled>Reset to defaults</button>
         <button type="button" class="modal-close" onclick="switchTab('main')" aria-label="Close">✕</button>
       </div>
       <div class="modal-body">
@@ -286,14 +309,16 @@
           <input type="text" id="recipe-search-input" class="mat-search-input" placeholder="Search recipe or facility…"
             autocomplete="off" oninput="filterRecipeList()">
         </div>
-        <label class="rcp-filter" title="Show only the recipes you have switched off">
-          <input type="checkbox" class="tog-cb" id="recipe-only-disabled" onchange="filterRecipeList()">
-          <span class="tog-track"></span>
-          <span>Show Disabled Only</span>
-        </label>
-        <div class="rcp-bulk">
-          <button class="btn-load-snapshot" onclick="setAllRecipesEnabled(true)">Enable all</button>
-          <button class="btn-load-snapshot btn-quiet" onclick="setAllRecipesEnabled(false)">Disable all</button>
+        <div class="rcp-actions">
+          <label class="rcp-filter" title="Show only the recipes you have switched off">
+            <input type="checkbox" class="tog-cb" id="recipe-only-disabled" onchange="filterRecipeList()">
+            <span class="tog-track"></span>
+            <span>Show Disabled Only</span>
+          </label>
+          <div class="rcp-bulk">
+            <button class="btn-load-snapshot" onclick="setAllRecipesEnabled(true)">Enable all</button>
+            <button class="btn-load-snapshot btn-quiet" onclick="setAllRecipesEnabled(false)">Disable all</button>
+          </div>
         </div>
         <button type="button" class="modal-close" onclick="switchTab('main')" aria-label="Close">✕</button>
       </div>

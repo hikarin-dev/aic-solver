@@ -11,6 +11,10 @@ const rawMaterialSourcesDB = (window.RECIPES_DB && window.RECIPES_DB.rawMaterial
 const powerFuelsDB = (window.RECIPES_DB && window.RECIPES_DB.powerFuels) || {};
 
 const recipeById       = Object.fromEntries(recipesDB.map(r => [r.id, r]));
+// Retired recipes are placeholders that keep share-link indices stable (see
+// extract_recipes.py): they stay in recipesDB, which the URL indexes, but
+// never reach the graph, the Recipes tab or a pin.
+const liveRecipesDB    = recipesDB.filter(r => !r.retired);
 const facilityTypeById = Object.fromEntries(gameFacilities.map(f => [f.id, f]));
 const itemById         = Object.fromEntries(itemsDB.map(i => [i.id, i]));
 
@@ -39,8 +43,8 @@ function _indexRecipesBy(key, list) {
 // builder can tell "nothing in the game produces this" (a genuine raw material)
 // apart from "the user switched off every producer" (a dead end, which must not
 // become a free source). Everything else reads the filtered maps below.
-const recipesByOutputAll = _indexRecipesBy('outputs', recipesDB);
-const recipesByInputAll  = _indexRecipesBy('inputs',  recipesDB);
+const recipesByOutputAll = _indexRecipesBy('outputs', liveRecipesDB);
+const recipesByInputAll  = _indexRecipesBy('inputs',  liveRecipesDB);
 
 // itemId -> [recipe, ...] that produce / consume it, enabled recipes only.
 let recipesByOutput = recipesByOutputAll;
@@ -54,7 +58,7 @@ function rebuildRecipeIndexes() {
     recipesByInput  = recipesByInputAll;
     return;
   }
-  const enabled = recipesDB.filter(r => isRecipeEnabled(r.id));
+  const enabled = liveRecipesDB.filter(r => isRecipeEnabled(r.id));
   recipesByOutput = _indexRecipesBy('outputs', enabled);
   recipesByInput  = _indexRecipesBy('inputs',  enabled);
 }
@@ -64,7 +68,7 @@ function rebuildRecipeIndexes() {
 // are dropped so a link made against different recipe data cannot disable
 // something arbitrary.
 function setDisabledRecipes(list) {
-  disabledRecipes = new Set((Array.isArray(list) ? list : []).filter(id => recipeById[id]));
+  disabledRecipes = new Set((Array.isArray(list) ? list : []).filter(id => recipeById[id] && !recipeById[id].retired));
   rebuildRecipeIndexes();
   invalidateGraphCache();
 }
@@ -159,6 +163,41 @@ let outpostCostDefault = 59688;
 let autoMetaTransfer = false;
 let roundUpFacilities = false;
 
+// Forge efficiency: items converted per Xiragen across the whole forge build.
+// It stands in for per-tier forge modelling, since what a forge achieves
+// depends on its layout (see extract_recipes.py and the layout solves it
+// cites). Each forge recipe's amounts, and whether it runs on Bipolar or
+// single Forges, are rewritten from it before the graph is built.
+const FORGE_EFF = window.RECIPES_DB?.forgeEfficiency
+  || { default: 10, min: 5, max: 12.08, singleMax: 6.25, presets: [] };
+let forgeEfficiency = FORGE_EFF.default;
+let _appliedForgeEff = null;
+const forgeRecipes = liveRecipesDB.filter(r => r.formation?.runtime);
+
+function clampForgeEff(v) {
+  const n = parseFloat(v);
+  if (!Number.isFinite(n)) return FORGE_EFF.default;
+  return Math.min(FORGE_EFF.max, Math.max(FORGE_EFF.min, Math.round(n * 100) / 100));
+}
+
+// Rewrite the forge recipes for the current setting. Returns true if they
+// changed, in which case every cache built from recipe amounts is stale.
+function syncForgeEfficiency() {
+  if (_appliedForgeEff === forgeEfficiency) return false;
+  const multi = forgeEfficiency > FORGE_EFF.singleMax;
+  forgeRecipes.forEach(r => {
+    const f = r.formation;
+    const perForge = Math.round(f.xiragenPerForge * forgeEfficiency * (f.efficiencyFactor || 1) * 1e6) / 1e6;
+    r.inputs[0].amount = perForge;
+    r.outputs[0].amount = perForge;
+    r.facilityId = multi ? f.multiFacility : f.singleFacility;
+  });
+  _appliedForgeEff = forgeEfficiency;
+  if (typeof invalidateGraphCache === 'function') invalidateGraphCache();
+  if (typeof invalidateChainCache === 'function') invalidateChainCache();
+  return true;
+}
+
 let _lastChangedProdId = null;  // item last touched by the user
 let _infeasibleProdId  = null;  // item to highlight red on LP infeasible
 let _prodSortable      = null;  // SortableJS instance for the production list
@@ -198,8 +237,17 @@ const XIRAGEN_VENT_ID = 'resource_xiranite_gas_vent';
 const RECIPE_PIN_SCHEMA_VERSION = 1;
 
 function migrateRecipePins(entries, schemaVersion) {
-  if (Number(schemaVersion || 0) >= RECIPE_PIN_SCHEMA_VERSION) return entries;
+  if (Number(schemaVersion || 0) >= RECIPE_PIN_SCHEMA_VERSION) return remapRetiredPins(entries);
   return (Array.isArray(entries) ? entries : []).map(p => ({ ...p, recipeId: '' }));
+}
+
+// A pin on a retired recipe (e.g. an old per-tier forge recipe) moves to the
+// recipe that replaced it.
+function remapRetiredPins(entries) {
+  return (Array.isArray(entries) ? entries : []).map(p => {
+    const r = p.recipeId && recipeById[p.recipeId];
+    return r?.retired ? { ...p, recipeId: recipeById[r.replacedBy] ? r.replacedBy : '' } : p;
+  });
 }
 
 // Canonical display order for raw resources — used by the side nav list, the
@@ -257,7 +305,7 @@ function _doSave() {
       priceProfile: priceProfileId,
       priceOverrides: Object.fromEntries(priceProfiles.map(p => [p.id, priceOverrides(p.id)])),
       autoSolve, prioritizeUnsellable: prioritizeUnsellableOn(), outpostCost,
-      autoMetaTransfer, roundUpFacilities,
+      autoMetaTransfer, roundUpFacilities, forgeEfficiency,
       disabledRecipes: [...disabledRecipes],
       rawLimitSchemaVersion: RAW_LIMIT_SCHEMA_VERSION,
       recipePinSchemaVersion: RECIPE_PIN_SCHEMA_VERSION
@@ -284,6 +332,8 @@ let _pendingSavedPrices = null; // { profileId, overrides: { profileId: diff } }
 let _pendingLinkPrices  = null; // { profileId, overrides: diff } from a link's pp/pr
 
 function _fmtN(n) { return parseFloat(n.toFixed(3)).toString(); }
+// _fmtN for display: the same digits, with thousands separators.
+function _fmtRate(n) { return parseFloat(n.toFixed(3)).toLocaleString('en', { maximumFractionDigits: 3 }); }
 function _fmtExportN(n) { return parseFloat(n.toFixed(6)).toString(); }
 
 /* ── dr= bitmap codec ────────────────────────────────────────────────────────
@@ -490,6 +540,7 @@ function encodeStateToUrl() {
     if (prioritizeUnsellableOn()) parts.push('pu=1');
     if (autoMetaTransfer) parts.push('mt=1');
     if (roundUpFacilities) parts.push('c=1');
+    if (forgeEfficiency !== FORGE_EFF.default) parts.push('fe=' + forgeEfficiency);
 
     const outpostCost = parseFloat((document.getElementById('outpost-cost')?.value || '').replace(/,/g, '')) || outpostCostDefault;
     if (outpostCost) parts.push('oc=' + outpostCost);
@@ -523,7 +574,7 @@ function decodeStateFromUrl(hash = location.hash) {
       if (eq >= 0) map[part.slice(0, eq)] = part.slice(eq + 1);
     });
     // Require at least one recognised side-pane key (also rejects old #s= base64 URLs)
-    if (!map.t && !map.rl && !map.fl && !map.b && !map.dr && !map.dp && !map.pp && !map.pr && map.as === undefined && map.mt === undefined && map.c === undefined && !map.oc) return false;
+    if (!map.t && !map.rl && !map.fl && !map.b && !map.dr && !map.dp && !map.pp && !map.pr && map.as === undefined && map.mt === undefined && map.c === undefined && !map.oc && map.fe === undefined) return false;
 
     // Resolve a token that is either a full item/facility ID or a base36 index
     function resolveItemId(tok) {
@@ -597,6 +648,9 @@ function decodeStateFromUrl(hash = location.hash) {
     }
     autoMetaTransfer = map.mt === '1';
     roundUpFacilities = map.c === '1';
+    // Like mt and c: a link without fe describes the default setting.
+    forgeEfficiency = map.fe != null ? clampForgeEff(map.fe) : FORGE_EFF.default;
+    syncForgeEfficiency();
 
     if (map.oc != null) outpostCostDefault = parseFloat(map.oc) || 0;
 
@@ -639,6 +693,8 @@ function _applyStateSnapshot(s) {
   if (s.outpostCost != null) outpostCostDefault = s.outpostCost;
   if (s.autoMetaTransfer != null) autoMetaTransfer = !!s.autoMetaTransfer;
   if (s.roundUpFacilities != null) roundUpFacilities = !!s.roundUpFacilities;
+  forgeEfficiency = s.forgeEfficiency != null ? clampForgeEff(s.forgeEfficiency) : FORGE_EFF.default;
+  syncForgeEfficiency();
   const tog = document.getElementById('auto-solve-toggle');
   if (tog) tog.checked = s.autoSolve !== false;
   const puTog = document.getElementById('prioritize-unsellable-toggle');
@@ -848,6 +904,9 @@ function switchTab(t) {
   document.querySelectorAll('.page.modal').forEach(el => el.classList.toggle('open', el === modal));
   document.querySelectorAll('.top-btn[data-tab]').forEach(el => el.classList.toggle('active', el.dataset.tab === t));
   document.body.classList.toggle('modal-open', !!modal);
+  // Inert the page behind an open dialog, or lift that before focus returns
+  // to the opener below (an inert element cannot take focus).
+  syncSidePaneInert();
   closePriceSearch();
   if (t === 'prices') renderPricesTab();
   if (t === 'recipes') renderRecipesTab();
@@ -864,20 +923,57 @@ function switchTab(t) {
   }
   const app = document.querySelector('.app');
   if (app && window.matchMedia('(max-width: 1100px)').matches) app.classList.remove('side-mobile-open');
+  syncSidePaneInert();
 }
 document.addEventListener('keydown', e => {
-  if (e.key !== 'Escape' || !document.querySelector('.page.modal.open')) return;
-  // Esc first closes an open search dropdown, then the dialog.
-  const portal = document.getElementById('price-portal');
-  if (portal && portal.style.display !== 'none') { closePriceSearch(); return; }
-  switchTab('main');
+  if (e.key !== 'Escape') return;
+  // Esc first closes an open search dropdown (focus stays in its input), then
+  // the dialog.
+  const open = openSearchPortal();
+  if (open) { open.dd.style.display = 'none'; return; }
+  if (document.querySelector('.page.modal.open')) switchTab('main');
+  else if (SIDE_OVERLAY_MQ.matches && document.querySelector('.app.side-mobile-open')) toggleSidePane();
 });
+
+// Below 1100px the side pane is an off-canvas drawer. While it is closed it is
+// inert, so Tab does not walk through its controls off screen.
+const SIDE_OVERLAY_MQ = window.matchMedia('(max-width: 1100px)');
+function syncSidePaneInert() {
+  const app = document.querySelector('.app');
+  const side = document.querySelector('.side-pane');
+  if (!app || !side) return;
+  const drawerOpen = SIDE_OVERLAY_MQ.matches && app.classList.contains('side-mobile-open');
+  side.inert = SIDE_OVERLAY_MQ.matches && !drawerOpen;
+  // A search list open on the pane's input goes with it.
+  const open = side.inert && openSearchPortal();
+  if (open && side.contains(open.input)) open.dd.style.display = 'none';
+  // An open dialog or drawer keeps Tab to itself: the page behind it is inert.
+  // The drawer leaves the top nav live, since its toggle closes the drawer.
+  const modal = !!document.querySelector('.page.modal.open');
+  const nav = document.querySelector('header.top-nav');
+  const main = document.getElementById('page-main');
+  const workspace = document.querySelector('#page-main main.body-area');
+  const footer = document.querySelector('.app-footer');
+  if (nav) nav.inert = modal;
+  if (main) main.inert = modal;
+  if (workspace) workspace.inert = drawerOpen;
+  if (footer) footer.inert = modal || drawerOpen;
+  document.querySelector('.side-toggle')?.setAttribute('aria-expanded',
+    String(SIDE_OVERLAY_MQ.matches ? drawerOpen : !app.classList.contains('side-collapsed')));
+}
+SIDE_OVERLAY_MQ.addEventListener?.('change', syncSidePaneInert);
 
 function toggleSidePane() {
   const app = document.querySelector('.app');
   if (!app) return;
-  if (window.matchMedia('(max-width: 1100px)').matches) app.classList.toggle('side-mobile-open');
+  const focusInPane = !!document.querySelector('.side-pane')?.contains(document.activeElement);
+  if (SIDE_OVERLAY_MQ.matches) app.classList.toggle('side-mobile-open');
   else app.classList.toggle('side-collapsed');
+  syncSidePaneInert();
+  // The drawer closed with focus inside it (now inert, so focus would fall to
+  // the page): hand it back to the toggle that opened it.
+  if (focusInPane && SIDE_OVERLAY_MQ.matches && !app.classList.contains('side-mobile-open'))
+    document.querySelector('.side-toggle')?.focus({ preventScroll: true });
 }
 
 /* ═══════════════════════════════════════════════
@@ -1097,11 +1193,15 @@ function pickDepotItem(matId) {
 }
 
 function positionPortal(dd, anchor) {
+  syncSearchPortalA11y(dd, anchor);
   const rect = anchor.getBoundingClientRect();
   const ddH  = dd.offsetHeight || 280;
   const pad  = 8;
+  // Flipped up, a side-pane list stops at the pane's top, below the top nav.
+  const pane = anchor.closest('.side-pane');
+  const topLimit = pane ? Math.max(0, pane.getBoundingClientRect().top) : 0;
   const spaceBelow = window.innerHeight - rect.bottom - pad;
-  const spaceAbove = rect.top - pad;
+  const spaceAbove = rect.top - topLimit - pad;
   dd.style.left  = rect.left + 'px';
   dd.style.width = rect.width + 'px';
   if (spaceBelow < ddH && spaceAbove > spaceBelow) {
@@ -1113,6 +1213,116 @@ function positionPortal(dd, anchor) {
     dd.style.maxHeight = Math.max(60, spaceBelow) + 'px';
   }
 }
+
+// The search dropdowns are fixed-position portals on <body> (so the panels'
+// overflow cannot clip them), placed once when they open. Keep the open one
+// on its input while anything scrolls or the window resizes, and close it
+// once its input has scrolled out of its pane.
+const SEARCH_PORTALS = [
+  ['prod-portal', 'new-prod-input'], ['raw-portal', 'new-raw-input'],
+  ['depot-portal', 'new-depot-input'], ['ft-portal', 'new-fac-name'],
+  ['bat-portal', 'power-bat-input'], ['price-portal', 'price-search-input'],
+];
+// The open list, preferring the one whose input has focus.
+function openSearchPortal() {
+  let first = null;
+  for (const [portalId, inputId] of SEARCH_PORTALS) {
+    const dd = document.getElementById(portalId);
+    if (dd && dd.style.display !== 'none' && dd.style.display !== '') {
+      const input = document.getElementById(inputId);
+      if (input && input === document.activeElement) return { dd, input };
+      first ||= { dd, input };
+    }
+  }
+  return first;
+}
+// A list lives while its input has focus: Tab or a click elsewhere closes it.
+// Picks run on mousedown, before the input blurs, so they still land. A press
+// inside the list itself (its scrollbar) keeps it open.
+let _searchPortalPress = false;
+document.addEventListener('pointerdown', e => {
+  _searchPortalPress = !!e.target.closest?.('.mat-search-dropdown');
+}, true);
+document.addEventListener('pointerup', () => { _searchPortalPress = false; }, true);
+document.addEventListener('focusout', e => {
+  const entry = SEARCH_PORTALS.find(([, inputId]) => e.target.id === inputId);
+  const dd = entry && document.getElementById(entry[0]);
+  if (!dd || _searchPortalPress || (e.relatedTarget && dd.contains(e.relatedTarget))) return;
+  dd.style.display = 'none';
+});
+function followSearchPortal(e) {
+  const open = openSearchPortal();
+  if (!open || !open.input || (e && e.target === open.dd)) return;
+  const r = open.input.getBoundingClientRect();
+  const pane = open.input.closest('.side-pane, .modal-body');
+  const box = pane ? pane.getBoundingClientRect() : { top: 0, bottom: window.innerHeight };
+  // Also gone: an input off screen sideways (the drawer slid away) or in an
+  // inert pane (the closed drawer).
+  if (!r.height || r.bottom <= box.top || r.top >= box.bottom
+      || r.right <= 0 || r.left >= window.innerWidth || open.input.closest('[inert]')) {
+    open.dd.style.display = 'none'; return;
+  }
+  open.dd.style.maxHeight = '';
+  positionPortal(open.dd, open.input);
+}
+document.addEventListener('scroll', followSearchPortal, { capture: true, passive: true });
+window.addEventListener('resize', () => followSearchPortal(), { passive: true });
+
+// One keyboard model for every search dropdown: ArrowDown / ArrowUp move the
+// highlighted option, Enter picks it (or the only match), Esc closes (above).
+// The options keep their own mousedown handlers, so a pick runs the same code
+// either way. The input is announced as a combobox owning a listbox.
+function syncSearchPortalA11y(dd, input) {
+  if (!dd.id || !input) return;
+  dd.setAttribute('role', 'listbox');
+  input.setAttribute('role', 'combobox');
+  input.setAttribute('aria-autocomplete', 'list');
+  input.setAttribute('aria-controls', dd.id);
+  dd.querySelectorAll('.mat-search-item').forEach((it, i) => {
+    it.setAttribute('role', 'option');
+    it.id = `${dd.id}-opt-${i}`;
+  });
+  // The list was re-rendered (typing): the old highlight is gone.
+  const active = dd.querySelector('.mat-search-item.active');
+  if (active) input.setAttribute('aria-activedescendant', active.id);
+  else input.removeAttribute('aria-activedescendant');
+  input.setAttribute('aria-expanded', String(dd.style.display !== 'none'));
+  if (!dd._a11yObs) {
+    // Every close path just hides the list; keep aria-expanded in step.
+    dd._a11yObs = new MutationObserver(() => {
+      const shown = dd.style.display !== 'none' && dd.style.display !== '';
+      input.setAttribute('aria-expanded', String(shown));
+      if (!shown) {
+        input.removeAttribute('aria-activedescendant');
+        dd.querySelector('.mat-search-item.active')?.classList.remove('active');
+      }
+    });
+    dd._a11yObs.observe(dd, { attributes: true, attributeFilter: ['style'] });
+  }
+}
+document.addEventListener('keydown', e => {
+  if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp' && e.key !== 'Enter') return;
+  const open = openSearchPortal();
+  if (!open || e.target !== open.input || e.isComposing) return;
+  const items = [...open.dd.querySelectorAll('.mat-search-item')];
+  if (!items.length) return;
+  const cur = items.findIndex(it => it.classList.contains('active'));
+  if (e.key === 'Enter') {
+    const pick = cur >= 0 ? items[cur] : items.length === 1 ? items[0] : null;
+    if (!pick) return;
+    e.preventDefault();
+    pick.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+    return;
+  }
+  e.preventDefault();
+  const next = e.key === 'ArrowDown'
+    ? (cur + 1) % items.length
+    : (cur <= 0 ? items.length : cur) - 1;
+  if (cur >= 0) items[cur].classList.remove('active');
+  items[next].classList.add('active');
+  items[next].scrollIntoView({ block: 'nearest' });
+  open.input.setAttribute('aria-activedescendant', items[next].id);
+});
 
 function getRawPortal() {
   let el = document.getElementById('raw-portal');
@@ -1411,8 +1621,65 @@ function scheduleSettle() {
   }, SETTLE_DELAY);
 }
 
+// The forge-efficiency slider at the foot of Facility Limits. Dragging snaps
+// to the preset layouts and only previews the value; releasing it re-solves.
+const FORGE_EFF_SNAP = 0.12;
+function snapForgeEff(v) {
+  const n = clampForgeEff(v);
+  const p = (FORGE_EFF.presets || []).find(p => Math.abs(p.value - n) <= FORGE_EFF_SNAP);
+  return p ? p.value : n;
+}
+function forgeEffCaption(v) {
+  const p = (FORGE_EFF.presets || []).find(p => Math.abs(p.value - v) < 0.005);
+  const kind = v > FORGE_EFF.singleMax ? 'Bipolar Forges' : 'single Forges';
+  return p ? `${p.name} · ${kind}` : kind;
+}
+function showForgeEff(v) {
+  const num = document.getElementById('forge-eff-num');
+  const cap = document.getElementById('forge-eff-caption');
+  if (num && document.activeElement !== num) num.value = v.toFixed(2);
+  if (cap) cap.textContent = forgeEffCaption(v);
+}
+function renderForgeEff() {
+  const input = document.getElementById('forge-eff');
+  if (!input) return;
+  if (!input.dataset.ready) {
+    input.min = FORGE_EFF.min; input.max = FORGE_EFF.max; input.step = 0.01;
+    const num = document.getElementById('forge-eff-num');
+    if (num) { num.min = FORGE_EFF.min; num.max = FORGE_EFF.max; num.step = 0.01; }
+    const marks = document.getElementById('forge-eff-marks');
+    if (marks) marks.innerHTML = (FORGE_EFF.presets || [])
+      .map(p => `<option value="${p.value}" label="${_esc(p.name)}"></option>`).join('');
+    input.dataset.ready = '1';
+  }
+  input.value = forgeEfficiency;
+  showForgeEff(forgeEfficiency);
+}
+function onForgeEffInput(el) {
+  const v = snapForgeEff(el.value);
+  showForgeEff(v);
+}
+// `exact` (typed into the box): keep the value as entered, only clamped.
+// Otherwise (the slider): snap to a nearby preset layout.
+function setForgeEfficiency(v, exact = false) {
+  const next = exact ? clampForgeEff(v) : snapForgeEff(v);
+  // The box still has focus while its change event runs, so showForgeEff
+  // would skip it; write the clamped value back here.
+  const num = document.getElementById('forge-eff-num');
+  if (num) num.value = next.toFixed(2);
+  if (next === forgeEfficiency) { renderForgeEff(); return; }
+  forgeEfficiency = next;
+  syncForgeEfficiency();
+  _lastGraph = null; _lastFacilityCounts = null; _lastPlacementCounts = null;
+  recomputeAllMax();
+  saveStateNow();
+  renderAll();
+  if (autoSolveOn()) runSolver(); else runSolver(false, true);
+}
+
 function renderProducts() {
   renderPhaseButtons();
+  renderForgeEff();
   if (_prodSortable) { _prodSortable.destroy(); _prodSortable = null; }
   const el = document.getElementById('prod-list');
   el.innerHTML = '';
@@ -1691,7 +1958,7 @@ function deletePriceEntry(id) { delete prices[id]; renderPricesTab(); setPrice()
 // 74- and 80-recipe machines. Facility name breaks ties so the order is stable.
 function recipesByFacility() {
   const groups = new Map();
-  recipesDB.forEach(r => {
+  liveRecipesDB.forEach(r => {
     if (!groups.has(r.facilityId)) groups.set(r.facilityId, []);
     groups.get(r.facilityId).push(r);
   });
@@ -1725,8 +1992,9 @@ function recipeDisplayName(r) {
 const RECIPE_SLOT_MIN = 2;
 
 // One ingredient/product slot, mirroring the in-game formula card: square tile,
-// count in the corner, rarity bar along the bottom edge.
-function _recipeSlotsHTML(list) {
+// count in the corner, rarity bar along the bottom edge. `fmtAmount` formats
+// the count (the Summary's building hover card passes per-minute rates).
+function _recipeSlotsHTML(list, fmtAmount = _fmtN) {
   const slots = (list || []).map(io => {
     const it = itemById[io.itemId];
     const icon = itemIconHTML(it, 'rcp-slot-img');
@@ -1734,7 +2002,7 @@ function _recipeSlotsHTML(list) {
     const title = (it?.name || io.itemId)
       + (io.chance > 0 ? ` (${Math.round(io.chance * 100)}% chance, average shown)` : '');
     return `<span class="rcp-slot ${rarityClass(it)}" title="${_esc(title)}">`
-      + `${icon}<span class="rcp-slot-n">${_fmtN(io.amount)}</span></span>`;
+      + `${icon}<span class="rcp-slot-n">${fmtAmount(io.amount)}</span></span>`;
   });
   while (slots.length < RECIPE_SLOT_MIN) slots.push('<span class="rcp-slot rcp-slot-empty"></span>');
   return slots.join('');
@@ -1772,7 +2040,7 @@ function toggleRecipeEnabled(id, on) {
 }
 
 function setFacilityRecipesEnabled(facilityId, on) {
-  recipesDB.forEach(r => {
+  liveRecipesDB.forEach(r => {
     if (r.facilityId !== facilityId) return;
     if (on) disabledRecipes.delete(r.id); else disabledRecipes.add(r.id);
   });
@@ -1782,13 +2050,13 @@ function setFacilityRecipesEnabled(facilityId, on) {
 
 function setAllRecipesEnabled(on) {
   if (on) disabledRecipes.clear();
-  else recipesDB.forEach(r => disabledRecipes.add(r.id));
+  else liveRecipesDB.forEach(r => disabledRecipes.add(r.id));
   applyRecipeToggles();
   renderRecipesTab();
 }
 
 function updateRecipeGroupHead(facilityId) {
-  const all = recipesDB.filter(r => r.facilityId === facilityId);
+  const all = liveRecipesDB.filter(r => r.facilityId === facilityId);
   const on  = all.filter(r => isRecipeEnabled(r.id)).length;
   const countEl = document.querySelector(`.rcp-group-count[data-fac="${facilityId}"]`);
   if (countEl) {
@@ -1986,12 +2254,12 @@ function renderSummaryTable(netRates, fixedCost, incremental = false) {
     const iconOrPlaceholder = statusIcon || `<span class="status-icon status-icon-placeholder"></span>`;
     const batRate = batRateMap[p.id] || 0;
     const rateSpan = batRate > 0
-      ? `<span class="summary-rate-primary">${_fmtN(p.rate || 0)}</span><span class="summary-rate-battery" style="color:var(--text3);margin-left:0.3em;">(-${_fmtN(batRate)})</span>`
-      : `<span class="summary-rate-primary">${_fmtN(net)}</span>`;
+      ? `<span class="summary-rate-primary">${_fmtRate(p.rate || 0)}</span><span class="summary-rate-battery" style="color:var(--text3);margin-left:0.3em;">(-${_fmtRate(batRate)})</span>`
+      : `<span class="summary-rate-primary">${_fmtRate(net)}</span>`;
     rows.push({ id: p.id, it, ihr, displayRate: batRate > 0 ? p.rate || 0 : net, batRate, perMinCell: `<span class="per-min-wrap">${iconOrPlaceholder}${rateSpan}</span>` });
   });
   batOnlyRows.forEach(({ it, net, ihr }) => {
-    rows.push({ id: it.id, it, ihr, displayRate: net, batRate: 0, perMinCell: `<span class="per-min-wrap"><span class="status-icon status-icon-placeholder"></span><span class="summary-rate-primary">${_fmtN(net)}</span></span>` });
+    rows.push({ id: it.id, it, ihr, displayRate: net, batRate: 0, perMinCell: `<span class="per-min-wrap"><span class="status-icon status-icon-placeholder"></span><span class="summary-rate-primary">${_fmtRate(net)}</span></span>` });
   });
   const totalIhr = rows.reduce((s, r) => s + r.ihr, 0);
   const fc = fixedCost != null ? fixedCost : (parseFloat((document.getElementById('outpost-cost')?.value || String(outpostCostDefault)).replace(/,/g,'')) || 0);
@@ -2013,9 +2281,9 @@ function renderSummaryTable(netRates, fixedCost, incremental = false) {
       .map(cell => [cell.dataset.summaryBill, cell]));
     rows.forEach(row => {
       const rate = rateCells.get(row.id)?.querySelector('.summary-rate-primary');
-      if (rate) rate.textContent = _fmtN(row.displayRate);
+      if (rate) rate.textContent = _fmtRate(row.displayRate);
       const battery = rateCells.get(row.id)?.querySelector('.summary-rate-battery');
-      if (battery) battery.textContent = `(-${_fmtN(row.batRate)})`;
+      if (battery) battery.textContent = `(-${_fmtRate(row.batRate)})`;
       const bill = billCells.get(row.id);
       if (bill) {
         bill.textContent = fmt(row.ihr);
@@ -2113,6 +2381,7 @@ function saveSnapshot() {
       depotItems:     JSON.parse(JSON.stringify(depotItems)),
       autoMetaTransfer,
       roundUpFacilities,
+      forgeEfficiency,
       disabledRecipes: [...disabledRecipes],
       rawLimitSchemaVersion: RAW_LIMIT_SCHEMA_VERSION,
       outpostCost,
@@ -2129,7 +2398,7 @@ function loadSnapshot(id) {
   if (!snap || !snap.state) return;
   if (!confirm(`Load "${snap.name}"?\nThis will replace your current setup (resources, facilities, production, batteries, outpost cost).`)) return;
 
-  production     = JSON.parse(JSON.stringify(snap.state.production     || []));
+  production     = remapRetiredPins(JSON.parse(JSON.stringify(snap.state.production || [])));
   rawLimits      = migrateRawLimits(
     JSON.parse(JSON.stringify(snap.state.rawLimits || [])),
     snap.state.rawLimitSchemaVersion,
@@ -2139,6 +2408,8 @@ function loadSnapshot(id) {
   depotItems     = normalizeDepot(snap.state.depotItems);
   autoMetaTransfer = !!snap.state.autoMetaTransfer;
   roundUpFacilities = !!snap.state.roundUpFacilities;
+  forgeEfficiency = snap.state.forgeEfficiency != null ? clampForgeEff(snap.state.forgeEfficiency) : FORGE_EFF.default;
+  syncForgeEfficiency();
   setDisabledRecipes(snap.state.disabledRecipes);
   if (snap.state.outpostCost != null) outpostCostDefault = snap.state.outpostCost;
 
@@ -2248,6 +2519,7 @@ function syncTopNavHeight() {
   );
 }
 syncTopNavHeight();
+syncSidePaneInert();
 window.addEventListener('resize', syncTopNavHeight, { passive: true });
 if (typeof ResizeObserver !== 'undefined') {
   const topNav = document.querySelector('header.top-nav');

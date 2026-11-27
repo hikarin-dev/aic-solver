@@ -62,6 +62,13 @@ function setUsageView(view) {
 ──────────────────────────────────────────────────────────────── */
 
 const USAGE_EPS = 1e-6;
+// A leftover smaller than this rounds to "0" in uvRate (two decimals), so it
+// is LP noise rather than surplus -- notably in pin-all solves while sliding
+// with the auto solver off.
+const SURPLUS_EPS = 0.005;
+// Items never reported as surplus. Inergen vents out-supply any plan, so
+// leftover Inergen is untapped capacity, not waste worth flagging.
+const SURPLUS_HIDDEN = new Set(['item_gas_inert']);
 const SINK_POWER = '@power';
 const SINK_SURPLUS = '@surplus';
 const SINK_DISPOSAL = '@disposal';
@@ -141,7 +148,7 @@ function buildUsageModel(plan) {
     const bat = batteryRate[n.id] || 0;
     n.power = Math.min(bat, left); left -= n.power;
     n.sell = Math.min(Math.max(0, n.target - bat), left); left -= n.sell;
-    n.surplus = left > 1e-3 ? left : 0;
+    n.surplus = left >= SURPLUS_EPS && !SURPLUS_HIDDEN.has(n.id) ? left : 0;
     n.out = n.raw ? n.supply : Math.max(n.gen, n.con + n.power + n.sell + n.surplus);
   });
 
@@ -264,6 +271,10 @@ function usageFacilitiesFor(model, attribution) {
 
 /* ── §3  SHARED HELPERS ───────────────────────────────────────── */
 
+// The hints say "tap" on a screen that cannot hover (a tap sends the same
+// mouseover / mouseenter the hover handlers listen for).
+const UV_NO_HOVER = window.matchMedia('(hover: none)');
+const uvHover = cap => UV_NO_HOVER.matches ? (cap ? 'Tap' : 'tap') : (cap ? 'Hover' : 'hover');
 // Numbers drop zero decimals: 600.0 → "600", 2.50 → "2.5".
 const uvTrimZeros = s => s.includes('.') ? s.replace(/\.?0+$/, '') : s;
 function uvRate(v) {
@@ -281,10 +292,11 @@ function uvPower(v, signed = false) {
 function uvPct(share) {
   return share > 0 && share < 0.01 ? '&lt;1%' : `${(share * 100).toFixed(0)}%`;
 }
+// Building counts, with thousands separators like the stats bar's total.
 function uvCount(v) {
   if (!(v > 1e-9)) return '—';
-  if (roundUpFacilities) return String(Math.ceil(v - 1e-9));
-  return v >= 100 ? v.toFixed(0) : uvTrimZeros(v >= 10 ? v.toFixed(1) : v.toFixed(2));
+  if (roundUpFacilities) return Math.ceil(v - 1e-9).toLocaleString('en');
+  return v >= 100 ? Number(v.toFixed(0)).toLocaleString('en') : uvTrimZeros(v >= 10 ? v.toFixed(1) : v.toFixed(2));
 }
 
 function uvNodeInfo(model, id) {
@@ -386,7 +398,9 @@ function renderUsageToolbar() {
 function renderUsageKpis(plan) {
   const el = document.getElementById('usage-kpis');
   if (!el) return;
-  const count = v => roundUpFacilities ? String(Math.ceil(Math.max(0, v) - 1e-9)) : uvTrimZeros((Math.max(0, v) || 0).toFixed(2));
+  const count = v => roundUpFacilities
+    ? Math.ceil(Math.max(0, v) - 1e-9).toLocaleString('en')
+    : (Math.max(0, v) || 0).toLocaleString('en', { maximumFractionDigits: 2 });
   const signed = v => `${v >= 0 ? '+' : ''}${fmt(v)}`;
   const t = _lastSummaryTotals;
   const stats = [
@@ -593,8 +607,8 @@ function renderUsageTree(host, model, incremental) {
   const mode = _uvTree.mode;
   const { rows, truncated } = uvTreeRows(model);
   const head = mode === 'products'
-    ? '<div class="uv-trow head"><span>Output → ingredients → raw</span><span class="uv-rate">Rate</span><span>Facility</span><span title="Share of the item\'s total that this branch takes">Share</span><span>Draws from raw (/min)</span></div>'
-    : '<div class="uv-trow head"><span>Raw material → what it becomes</span><span class="uv-rate">Raw/min</span><span>Cap · facility</span><span title="Share of the raw material carried by this branch">Share</span><span>Ends up in</span></div>';
+    ? '<div class="uv-trow head"><span>Output → ingredients → raw</span><span class="uv-rate">Rate</span><span>Facility</span><span class="uv-h-share" title="Share of the item\'s total that this branch takes">Share</span><span class="uv-h-rawchips">Draws from raw (/min)</span></div>'
+    : '<div class="uv-trow head"><span>Raw material → what it becomes</span><span class="uv-rate">Raw/min</span><span>Cap · facility</span><span class="uv-h-share" title="Share of the raw material carried by this branch">Share</span><span class="uv-h-rawchips">Ends up in</span></div>';
   wrap.innerHTML = `
     <div class="uv-viewbar">
       <span class="uv-seg" role="group" aria-label="Tree direction">
@@ -680,10 +694,10 @@ function uvTreeFocus(key) {
     // Idle: how to read the tree, then the building list (hover to find).
     const buildings = [...model.plan.facilityEffective.entries()]
       .filter(([, v]) => v > 1e-9).sort((a, b) => b[1] - a[1]);
-    bar.innerHTML = `<p class="uv-muted uv-fb-hint">Hover a row to trace it. A purple edge marks the same item in other branches. ${_uvTree.mode === 'products'
+    bar.innerHTML = `<p class="uv-muted uv-fb-hint">${uvHover(true)} a row to trace it. A purple edge marks the same item in other branches. ${_uvTree.mode === 'products'
       ? 'The share bar is how much of that item the branch takes.'
       : 'Numbers are in units of the raw material at the top of each branch.'}</p>
-      ${buildings.length ? `<div class="ug-sec"><h4>Buildings · hover to find</h4>${buildings.map(([fid, v]) =>
+      ${buildings.length ? `<div class="ug-sec"><h4>Buildings · ${uvHover(false)} to find</h4>${buildings.map(([fid, v]) =>
         `<div class="ug-line ug-legend" data-fac="${_esc(fid)}">${uvFacIconHTML(fid)}<span class="ug-lname">${_esc(facilityTypeById[fid]?.name || fid)}</span><span class="uv-num">×${uvCount(v)}</span></div>`).join('')}</div>` : ''}`;
     bar.querySelectorAll('[data-fac]').forEach(row => {
       row.addEventListener('mouseenter', () => uvTreeFacFocus(row.dataset.fac));
@@ -1039,11 +1053,21 @@ function renderUsageGraph(host, model, incremental) {
   uvGraphFocus(stage);
 }
 
-// The area fitting aims at: the canvas below its floating toolbar.
+// The area fitting aims at: the canvas below its floating toolbar, and clear
+// of the minimap in the bottom-right corner — beside it or above it, whichever
+// costs the canvas the smaller share — so no card opens under the minimap.
 function uvGraphFitBox(stage) {
   const w = stage.clientWidth || 600, h = stage.clientHeight || 400;
   const top = 40;
-  return { x: 0, y: top, w: Math.max(120, w), h: Math.max(120, h - top) };
+  const box = { x: 0, y: top, w: Math.max(120, w), h: Math.max(120, h - top) };
+  const mm = _ug.minimapOpen ? stage.querySelector('.ug-minimap') : null;
+  if (mm && mm.offsetWidth && stage.clientWidth) {   // offsetWidth is 0 while it is hidden
+    const s = stage.getBoundingClientRect(), m = mm.getBoundingClientRect();
+    const beside = s.right - m.left + 8, above = s.bottom - m.top + 8;
+    if (beside / box.w <= above / box.h) box.w = Math.max(120, box.w - beside);
+    else box.h = Math.max(120, box.h - above);
+  }
+  return box;
 }
 // Graph cards made by (or picked up by) a given building type.
 function uvGraphIdsForFacility(model, fid) {
@@ -1060,16 +1084,22 @@ function uvGraphFitK(stage) {
 // it is always reachable — and more — whatever the plan's size.
 function uvGraphMinK(stage) { return Math.min(UG.minK * 10, uvGraphFitK(stage) / 3, 0.25); }
 
-// `opening` is the automatic fit when the graph first appears. On a phone-
-// sized canvas "everything" is too small to read, so it opens at a legible
-// zoom showing the outputs (right edge) instead; the Fit button still fits all.
+// `opening` is the automatic fit when the graph first appears. On a phone
+// "everything" is too small to read, so it opens at a legible zoom showing
+// the outputs (right edge) instead; the Fit button still fits all. Keyed on
+// the phone-sized window, not the canvas: Details beside the canvas makes it
+// narrow on a desktop too, where everything should still fit.
+const UG_PHONE_MQ = window.matchMedia('(max-width: 560px)');
 function uvGraphFit(stage, opening = false) {
   const L = _ug.layout;
   if (!L) return;
   _ug.fitPending = false;
+  // Until the user zooms or pans, the view stays a fit: a resize refits it.
+  _ug.autoFit = true;
+  _ug.fitOpening = opening;
   const box = uvGraphFitBox(stage);
   let k = Math.max(uvGraphMinK(stage), Math.min(UG_FIT_MAX_K, uvGraphFitK(stage) * 0.94));
-  if (opening && box.w < 600 && k < 0.65) {
+  if (opening && UG_PHONE_MQ.matches && stage.clientWidth < 600 && k < 0.65) {
     k = 0.65;
     _ug.view = { k, x: box.w - L.width * k + UG.pad * k * 0.5, y: box.y + (box.h - L.height * k) / 2 };
   } else {
@@ -1079,6 +1109,7 @@ function uvGraphFit(stage, opening = false) {
   uvGraphApply(stage);
 }
 function uvGraphZoomAt(stage, factor, px, py) {
+  _ug.autoFit = false;
   const v = _ug.view;
   const k = Math.max(uvGraphMinK(stage), Math.min(UG.maxK, v.k * factor));
   const f = k / v.k;
@@ -1159,6 +1190,7 @@ function uvBindGraph(stage) {
     if (!drag.moved && Math.hypot(dx, dy) < 4) return;
     if (!drag.moved) {
       drag.moved = true;
+      _ug.autoFit = false;
       try { svg.setPointerCapture(e.pointerId); } catch {}
       stage.classList.add('ug-panning');
     }
@@ -1218,7 +1250,11 @@ function uvBindGraph(stage) {
       case 'in': uvGraphZoomAt(stage, 1.3, c.x, c.y); break;
       case 'out': uvGraphZoomAt(stage, 1 / 1.3, c.x, c.y); break;
       case 'fit': uvGraphFit(stage); break;
-      case 'map': _ug.minimapOpen = !_ug.minimapOpen; stage.classList.toggle('no-minimap', !_ug.minimapOpen); break;
+      case 'map':
+        _ug.minimapOpen = !_ug.minimapOpen; stage.classList.toggle('no-minimap', !_ug.minimapOpen);
+        // an untouched fit makes room for the minimap (or takes it back)
+        if (_ug.autoFit) uvGraphFit(stage, _ug.fitOpening);
+        break;
       // The canvas changes shape, so lay the graph out again for it.
       case 'inspector': _ug.inspectorOpen = !_ug.inspectorOpen; renderUsagePanel(_lastPlanAggregates, false); break;
       case 'full': uvToggleFullscreen(stage); break;
@@ -1234,6 +1270,7 @@ function uvBindGraph(stage) {
     return pt.matrixTransform(mm.getScreenCTM().inverse());
   };
   const centerOn = e => {
+    _ug.autoFit = false;
     const p = mmWorld(e), v = _ug.view;
     _ug.view = { k: v.k, x: stage.clientWidth / 2 - p.x * v.k, y: stage.clientHeight / 2 - p.y * v.k };
     uvGraphApply(stage);
@@ -1253,8 +1290,11 @@ function uvBindGraph(stage) {
     uvGraphZoomAt(stage, Math.exp(-e.deltaY * 0.0016), stage.clientWidth / 2, stage.clientHeight / 2);
   }, { passive: false });
 
-  // Keep the view centred when the stage changes size (full screen, window).
-  // uvGraphFit records the size it fitted to, so a fit is never shifted again.
+  // When the stage changes size (full screen, window, side pane, Details):
+  // a view the user has not zoomed or panned since its fit is fitted again,
+  // so nothing ends up outside or under the controls; their own view is kept
+  // centred. uvGraphFit records the size it fitted to, so a fit is never
+  // shifted again.
   _ug.size = { w: 0, h: 0 };
   _ug.resizeObs?.disconnect();
   _ug.resizeObs = new ResizeObserver(() => {
@@ -1262,6 +1302,8 @@ function uvBindGraph(stage) {
     if (!w || !h) return;
     if (_ug.fitPending) { uvGraphFit(stage, true); return; }
     const last = _ug.size;
+    if (last.w === w && last.h === h) return;
+    if (_ug.autoFit && last.w) { uvGraphFit(stage, _ug.fitOpening); return; }
     if (last.w) { _ug.view.x += (w - last.w) / 2; _ug.view.y += (h - last.h) / 2; }
     _ug.size = { w, h };
     uvGraphApply(stage);
@@ -1385,12 +1427,12 @@ function uvRenderInspector(stage, id) {
       <span class="ug-lname">${_esc(uvSinkName(model, s))}</span>
       ${s.rate > 0 ? `<span class="uv-num">${uvRate(s.rate)}</span>` : ''}</div>`).join('')}
     <p class="uv-muted ug-legend-note">Solid lines carry inputs, dashed ones byproducts, dotted ones Transmuter catalyst. A coloured line serves one output only.</p></div>
-    ${buildings.length ? `<div class="ug-sec"><h4>Buildings · hover to find</h4>${buildings.map(([fid, v]) => {
+    ${buildings.length ? `<div class="ug-sec"><h4>Buildings · ${uvHover(false)} to find</h4>${buildings.map(([fid, v]) => {
       const f = facilityTypeById[fid];
       return `<div class="ug-line ug-legend" data-fac="${_esc(fid)}">${uvFacIconHTML(fid)}<span class="ug-lname">${_esc(f?.name || fid)}</span><span class="uv-num">×${uvCount(v)}</span></div>`;
     }).join('')}</div>` : ''}`;
   if (!id) {
-    el.innerHTML = `<p class="uv-muted ug-empty">Hover a card to trace it back to raw materials and forward to the outputs it feeds.</p>${legend}`;
+    el.innerHTML = `<p class="uv-muted ug-empty">${uvHover(true)} a card to trace it back to raw materials and forward to the outputs it feeds.</p>${legend}`;
   } else {
     const L = _ug.layout;
     el.innerHTML = uvItemDetailHTML(model, id, L.ins.get(id) || [], L.outs.get(id) || [],
@@ -1577,7 +1619,7 @@ function renderUsageCost(host, model) {
     </tr>`;
   };
   const span = 2 + cols.length + (showTotal ? 2 : 0);
-  const group = text => `<tr class="uv-grp"><th scope="rowgroup" colspan="${span}">${text}</th></tr>`;
+  const group = text => `<tr class="uv-grp"><th scope="rowgroup" colspan="${span}"><span class="uv-grp-l">${text}</span></th></tr>`;
 
   // Each output's headline — its share of the power and its buildings —
   // sits in its own column header, so the summary and the matrix are one grid.
@@ -1598,7 +1640,7 @@ function renderUsageCost(host, model) {
         <button type="button" data-cost-per="minute" aria-pressed="${per === 'minute'}">Per minute</button>
         <button type="button" data-cost-per="unit" aria-pressed="${per === 'unit'}">Per 1/min of product</button>
       </span>
-      <span class="uv-hint">Hover an output to isolate it. Byproducts are free; buildings are split by recipe activity, before packing.</span>
+      <span class="uv-hint">${uvHover(true)} an output to isolate it. Byproducts are free; buildings are split by recipe activity, before packing.</span>
     </div>
     ${cols.length ? `<div class="uv-cscroll"><table class="uv-matrix">
       <thead><tr><th scope="col"></th>${showTotal ? '<th scope="col" class="uv-splitcol">Split</th>' : ''}
@@ -1671,49 +1713,232 @@ function uvOvRawHTML(plan) {
     `<div class="ov-raw-grid">${html}</div>`);
 }
 
+/* Buildings chip hover card. A chip shows an item's rate per minute; hovering,
+   focusing or tapping it opens one shared floating card in the Recipes
+   dialog's formula-card style (no switch) with that chip's recipes scaled to
+   this plan: per-minute amounts from the recipes' activity, the same figures
+   Tree and Cost use. The card is fixed on <body>, so the pane's scroll box
+   cannot clip it and the grid never moves. */
+let _ovTips = [];          // chip descriptors, rebuilt with the cards
+let _ovTipEl = null;
+let _ovTipChip = null;
+let _ovTipPinned = false;  // opened by keyboard or tap: pointer-leave keeps it
+
+// The graph's copy first, as the flow model and the packer read it.
+const uvRecipeOf = rid => _lastGraph?.recipeNodes?.get(rid) || recipeById[rid];
+
+function uvOvTipRecipe(rid, active, count = '') {
+  const r = uvRecipeOf(rid);
+  if (!r) return '';
+  const t = r.craftingTime || 1;
+  const perMin = list => (list || []).map(io => ({ ...io, amount: calcRate(io.amount, t) * active }));
+  const drain = sustainDrainForRecipe(r);
+  const drainRate = drain ? drain.ratePerMinute * active : 0;
+  return `<div class="rcp-card">
+      <div class="rcp-card-title"><span>${_esc(recipeDisplayName(r))}</span>${count ? `<span class="uv-num">×${count}</span>` : ''}</div>
+      <div class="rcp-card-body">
+        <span class="rcp-slots">${_recipeSlotsHTML(perMin(r.inputs), uvRate)}</span>
+        <span class="rcp-conv"><span class="rcp-arrow">&#9656;&#9656;&#9656;</span><span class="rcp-time">${_fmtN(t)}s</span></span>
+        <span class="rcp-slots">${_recipeSlotsHTML(perMin(r.outputs), uvRate)}</span>
+      </div>
+      ${drainRate > 1e-9 ? `<div class="ov-tip-note">+ ${itemIconHTML(drain.itemId, 'uv-ico-s')}<span class="uv-num">${uvRate(drainRate)}</span> ${_esc(itemById[drain.itemId]?.name || drain.itemId)} sustain drain</div>` : ''}
+    </div>`;
+}
+
+// A pickup or a fuel: no recipe, so the item goes on the side it flows to.
+function uvOvTipFlow(d) {
+  const slot = _recipeSlotsHTML([{ itemId: d.itemId, amount: d.rate }], uvRate);
+  const none = _recipeSlotsHTML([]);
+  const burned = d.kind === 'power';
+  const name = d.kind === 'source' ? rawMaterialDisplayName(d.itemId) : itemById[d.itemId]?.name || d.itemId;
+  return `<div class="rcp-card">
+      <div class="rcp-card-title"><span>${_esc(name)}</span></div>
+      <div class="rcp-card-body">
+        <span class="rcp-slots">${burned ? slot : none}</span>
+        <span class="rcp-conv"><span class="rcp-arrow">&#9656;&#9656;&#9656;</span><span class="rcp-time">${burned ? 'burned' : d.kind === 'source' ? 'picked up' : 'made'}</span></span>
+        <span class="rcp-slots">${burned ? none : slot}</span>
+      </div>
+    </div>`;
+}
+
+function uvOvTipHTML(d) {
+  let count, body;
+  if (d.kind === 'bin') {
+    // A packed bin: its buildings run every recipe in it. By load it counts
+    // as the recipes' mean activity, as the card's headline sums it.
+    const acts = [...d.bin.active.values()];
+    const load = acts.reduce((s, v) => s + v, 0) / Math.max(1, acts.length);
+    count = roundUpFacilities ? d.bin.buildingCount.toLocaleString('en') : uvCount(load);
+    body = d.bin.recipeIds.map(rid => uvOvTipRecipe(rid, d.bin.active.get(rid) || 0)).join('');
+  } else {
+    count = uvCount(d.contrib);
+    if (d.kind === 'recipe') {
+      const runs = new Map();
+      d.bins.forEach(bin => bin.recipeIds.forEach(rid => {
+        const flow = _recipeDisplayFlow(uvRecipeOf(rid));
+        if (flow.itemId === d.itemId && flow.direction === d.direction)
+          runs.set(rid, (runs.get(rid) || 0) + (bin.active.get(rid) || 0));
+      }));
+      body = [...runs].sort((a, b) => b[1] - a[1])
+        .map(([rid, a]) => uvOvTipRecipe(rid, a, runs.size > 1 ? uvCount(a) : '')).join('');
+    }
+    if (!body) body = uvOvTipFlow(d);
+  }
+  return `<div class="ov-tip-head">${uvFacIconHTML(d.fid, 'uv-ico-s')}<span>${_esc(facilityTypeById[d.fid]?.name || d.fid)}</span>`
+    + `<span class="uv-num">×${count}</span><span class="ov-tip-unit">per minute</span></div>${body}`;
+}
+
+function uvOvTipHide() {
+  if (!_ovTipChip) return;
+  _ovTipChip.removeAttribute('aria-describedby');
+  _ovTipChip = null;
+  _ovTipPinned = false;
+  if (_ovTipEl) _ovTipEl.hidden = true;
+}
+
+function uvOvTipShow(chip, pinned = false) {
+  const d = _ovTips[+chip.dataset.ovTip];
+  if (!d) return;
+  if (!_ovTipEl) {
+    _ovTipEl = document.createElement('div');
+    _ovTipEl.id = 'ov-tip';
+    _ovTipEl.className = 'ov-tip';
+    _ovTipEl.setAttribute('role', 'tooltip');
+    document.body.appendChild(_ovTipEl);
+  }
+  if (_ovTipChip !== chip) {
+    uvOvTipHide();
+    _ovTipEl.innerHTML = uvOvTipHTML(d);
+  }
+  _ovTipChip = chip;
+  _ovTipPinned = pinned;
+  chip.setAttribute('aria-describedby', 'ov-tip');
+  _ovTipEl.hidden = false;
+  // Below the chip, above it when that does not fit; kept inside the window.
+  const r = chip.getBoundingClientRect();
+  const w = _ovTipEl.offsetWidth, h = _ovTipEl.offsetHeight;
+  const vw = document.documentElement.clientWidth, vh = window.innerHeight;
+  const gap = 6, m = 8;
+  let top = r.bottom + gap;
+  if (top + h > vh - m) top = r.top - gap - h >= m ? r.top - gap - h : vh - m - h;
+  top = Math.max(m, Math.min(top, vh - m - h));
+  const left = Math.max(m, Math.min(r.left, vw - m - w));
+  _ovTipEl.style.left = `${Math.round(left)}px`;
+  _ovTipEl.style.top = `${Math.round(top)}px`;
+}
+
+// Wired once on the persistent #ov-bld host; the chips inside are re-rendered.
+function uvOvTipInit() {
+  const host = document.getElementById('ov-bld');
+  if (!host || host.dataset.tipInit) return;
+  host.dataset.tipInit = '1';
+  const chipOf = e => e.target.closest?.('.ov-chip[data-ov-tip]');
+  let lastPointer = '';
+  host.addEventListener('pointerdown', e => { lastPointer = e.pointerType; }, true);
+  host.addEventListener('pointerover', e => {
+    if (e.pointerType === 'touch') return;
+    const c = chipOf(e);
+    if (c && c !== _ovTipChip) uvOvTipShow(c);
+  });
+  host.addEventListener('pointerout', e => {
+    if (e.pointerType === 'touch' || _ovTipPinned) return;
+    const c = chipOf(e);
+    if (c && c === _ovTipChip && !c.contains(e.relatedTarget)) uvOvTipHide();
+  });
+  // Keyboard focus opens it; a click or tap focuses without :focus-visible.
+  host.addEventListener('focusin', e => {
+    const c = chipOf(e);
+    if (c && c.matches(':focus-visible')) uvOvTipShow(c, true);
+  });
+  host.addEventListener('focusout', e => { if (chipOf(e) && chipOf(e) === _ovTipChip) uvOvTipHide(); });
+  host.addEventListener('keydown', e => {
+    if (e.key === 'Escape' && _ovTipChip) { uvOvTipHide(); e.stopPropagation(); }
+  });
+  // Touch: a tap toggles the card; a tap anywhere else closes it.
+  host.addEventListener('click', e => {
+    const c = chipOf(e);
+    if (!c || lastPointer !== 'touch') return;
+    if (c === _ovTipChip) uvOvTipHide(); else uvOvTipShow(c, true);
+  });
+  document.addEventListener('pointerdown', e => {
+    if (_ovTipChip && !_ovTipChip.contains(e.target)) uvOvTipHide();
+  }, true);
+  document.addEventListener('scroll', uvOvTipHide, { capture: true, passive: true });
+  window.addEventListener('resize', uvOvTipHide);
+}
+
 function uvOvBuildingsHTML(plan) {
   const facLimit = Object.fromEntries(facilityLimits.map(f => [f.gameFacilityId, f.cap]));
   const fids = [...plan.facilityEffective.keys()].filter(fid => plan.facilityEffective.get(fid) > 1e-9)
     .sort((a, b) => plan.facilityEffective.get(b) - plan.facilityEffective.get(a));
+  _ovTips = [];
   if (!fids.length) return '';
   const html = fids.map(fid => {
     const f = facilityTypeById[fid];
     const effective = plan.facilityEffective.get(fid) || 0;
     const physical = plan.facilityPhysical.get(fid) || 0;
+    const byLoad = effective.toLocaleString('en', { maximumFractionDigits: 2 });
+    const wholeCount = physical.toLocaleString('en');
     const cap = facLimit[fid];
     const over = cap != null && physical > cap + 1e-9;
     const power = effective * (f?.power || 0);
     // What the buildings are doing: one chip per packed bin (multi-recipe
-    // buildings) or per item they handle, each with its building count.
+    // buildings) or per item they handle, each with its rate per minute. The
+    // building counts and the recipes behind a chip are in its hover card.
     let chips = '';
     const bins = plan.binsByFacility.get(fid) || [];
+    const chip = (cls, desc, label, inner) => {
+      _ovTips.push(desc);
+      return `<span class="ov-chip${cls}" tabindex="0" data-ov-tip="${_ovTips.length - 1}" aria-label="${_esc(label)}">${inner}</span>`;
+    };
     if ((f?.cacheSlots ?? 1) > 1 && bins.length) {
       chips = bins.slice().sort((a, b) => b.buildingCount - a.buildingCount).map(bin => {
         const items = bin.recipeIds.map(rid => {
-          const d = _recipeDisplayFlow(recipeById[rid] || _lastGraph?.recipeNodes?.get(rid), bin.active.get(rid) || 0);
+          const d = _recipeDisplayFlow(uvRecipeOf(rid), bin.active.get(rid) || 0);
           return { id: d.itemId, rate: d.rate };
         });
-        const tip = items.map(x => `${itemById[x.id]?.name || x.id} ${uvRate(x.rate)}/min`).join(' + ');
-        return `<span class="ov-chip bin" title="${_esc(tip)}"><b class="uv-num">×${bin.buildingCount}</b>${items.map(x => itemIconHTML(x.id, 'uv-ico-s')).join('')}</span>`;
+        const label = items.map(x => `${itemById[x.id]?.name || x.id} ${uvRate(x.rate)} per minute`).join(', ');
+        return chip(' bin', { kind: 'bin', fid, bin }, label,
+          items.map(x => `<span class="ov-pair">${itemIconHTML(x.id, 'uv-ico-s')}<b class="uv-num">${uvRate(x.rate)}</b></span>`).join(''));
       }).join('');
     } else {
-      chips = (plan.facilitySegments.get(fid) || []).slice().sort((a, b) => b.contrib - a.contrib).map(s => {
-        const verb = s.direction === 'source' ? 'picked up' : s.direction === 'power' ? 'burned' : s.direction === 'input' ? 'consumed' : 'made';
-        return `<span class="ov-chip" title="${_esc(itemById[s.itemId]?.name || s.itemId)} · ${uvRate(s.rate)}/min ${verb}">${itemIconHTML(s.itemId, 'uv-ico-s')}<b class="uv-num">${uvCount(s.contrib)}</b></span>`;
+      // One chip per item and direction: an item made here by two recipes is
+      // one chip whose card lists both. A pickup or a fuel is one segment per
+      // item, so a repeat of it is taken as-is rather than added: the plan's
+      // segment lists can be shared with a cached pack, which then collects a
+      // copy of the pickup on each re-aggregation (Gas Extractor's Inergen).
+      const groups = new Map();
+      (plan.facilitySegments.get(fid) || []).forEach(s => {
+        const key = `${s.itemId}|${s.direction}`;
+        const flow = s.direction === 'source' || s.direction === 'power';
+        const g = groups.get(key) || {
+          kind: flow ? s.direction : 'recipe',
+          fid, bins, itemId: s.itemId, direction: s.direction, rate: 0, contrib: 0,
+        };
+        g.rate = flow ? s.rate : g.rate + s.rate;
+        g.contrib = flow ? s.contrib : g.contrib + s.contrib;
+        groups.set(key, g);
+      });
+      chips = [...groups.values()].sort((a, b) => b.contrib - a.contrib).map(g => {
+        const verb = g.direction === 'source' ? 'picked up' : g.direction === 'power' ? 'burned' : g.direction === 'input' ? 'consumed' : 'made';
+        return chip('', g, `${itemById[g.itemId]?.name || g.itemId} ${uvRate(g.rate)} per minute ${verb}`,
+          `${itemIconHTML(g.itemId, 'uv-ico-s')}<b class="uv-num">${uvRate(g.rate)}</b>`);
       }).join('');
     }
     return `<div class="ov-bld${over ? ' over' : ''}">
       <div class="ov-bld-head">
         ${uvFacIconHTML(fid, 'uv-ico')}
         <span class="ov-name">${_esc(f?.name || fid)}</span>
-        <span class="ov-val uv-num${over ? ' td-neg' : ''}" title="${roundUpFacilities ? `${uvTrimZeros(effective.toFixed(2))} by load` : `${physical} whole buildings`}">${roundUpFacilities ? physical : uvTrimZeros(effective.toFixed(2))}${cap != null ? `<span class="uv-muted">/${cap}</span>` : ''}</span>
+        <span class="ov-val uv-num${over ? ' td-neg' : ''}" title="${roundUpFacilities ? `${byLoad} by load` : `${wholeCount} whole buildings`}">${roundUpFacilities ? wholeCount : byLoad}${cap != null ? `<span class="uv-muted">/${cap}</span>` : ''}</span>
+      </div>
+      <div class="ov-bld-foot">
+        <div class="ov-chips">${chips}</div>
         <span class="ov-pow uv-num">${power > 0 ? uvPower(power) : ''}</span>
       </div>
-      ${chips ? `<div class="ov-chips">${chips}</div>` : ''}
     </div>`;
   }).join('');
   const total = fids.reduce((s, fid) => s + (roundUpFacilities ? plan.facilityPhysical.get(fid) || 0 : plan.facilityEffective.get(fid) || 0), 0);
-  return uvOvSection('Buildings', `${fids.length} types · ${roundUpFacilities ? total : uvTrimZeros(total.toFixed(1))} total · ${roundUpFacilities ? 'whole buildings' : 'by load'}`,
+  return uvOvSection('Buildings', `${fids.length} types · ${total.toLocaleString('en', { maximumFractionDigits: roundUpFacilities ? 0 : 1 })} total · ${roundUpFacilities ? 'whole buildings' : 'by load'}`,
     `<div class="ov-bld-grid">${html}</div>`);
 }
 
@@ -1724,8 +1949,8 @@ function uvOvBalanceHTML(plan) {
   let balanced = 0;
   Object.entries(plan.resourceFlows || {}).forEach(([id, f]) => {
     if (prodIds.has(id) || batIds.has(id) || f.raw > 1e-9 || forcedRawSet.has(id)) return;
-    if (f.net > 1e-3) surplus.push([id, f.net]);
-    else if (f.net < -1e-3) short.push([id, f.net]);
+    if (f.net >= SURPLUS_EPS) { if (!SURPLUS_HIDDEN.has(id)) surplus.push([id, f.net]); }
+    else if (f.net <= -SURPLUS_EPS) short.push([id, f.net]);
     else if (f.generated > 1e-9) balanced++;
   });
   const row = ([id, v], cls) => `<div class="ov-bal ${cls}">${itemIconHTML(id, 'uv-ico-s')}<span class="ov-name">${_esc(itemById[id]?.name || id)}</span><span class="uv-num">${v > 0 ? '+' : ''}${uvRate(v)}/min</span></div>`;
@@ -1754,7 +1979,10 @@ function renderUsageOverview(plan) {
   const side = document.getElementById('ov-side');
   const bld = document.getElementById('ov-bld');
   if (!raw || !side || !bld) return;
+  uvOvTipInit();
+  uvOvTipHide();
   if (!plan) {
+    _ovTips = [];
     raw.innerHTML = uvOvSection('Raw materials', '', '<p class="ov-note">Solve a production to see what it draws.</p>');
     side.innerHTML = '';
     bld.innerHTML = uvOvSection('Buildings', '', '<p class="ov-note">Solve a production to see its buildings.</p>');
@@ -1769,6 +1997,7 @@ function renderUsageOverview(plan) {
 /* ── §8  DISPATCHER ───────────────────────────────────────────── */
 
 function renderUsagePanel(plan, incremental = false) {
+  uvOvTipHide();
   renderUsageToolbar();
   renderUsageKpis(plan);
   const host = document.getElementById('usage-view');

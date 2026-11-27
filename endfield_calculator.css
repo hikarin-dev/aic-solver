@@ -298,6 +298,11 @@ header.top-nav {
 #page-main .body-area {
   background: #09090b;
   overflow: hidden;
+  /* The workspace's layouts key on its own width, not the window's: on desktop
+     the side pane takes 22rem of the window (or none, when hidden). The graph's
+     fallback full screen moves to <body>, so no fixed descendant depends on
+     this box (inline-size containment makes it their containing block). */
+  container: ws / inline-size;
 }
 .ws-bar {
   display: flex;
@@ -316,7 +321,10 @@ header.top-nav {
   align-items: stretch;
   justify-content: center;
   flex-wrap: wrap;
-  gap: 0.25rem 1.5rem;
+  /* The gaps close up smoothly as the workspace narrows (from 1.5rem at
+     about 47rem down to 0.375rem), so the seven numbers stay on one line
+     wherever they can, with no width at which one drops to a line alone. */
+  gap: 0.25rem clamp(0.375rem, (100cqi - 36.5rem) / 7, 1.5rem);
   min-width: 0;
 }
 .ws-bar-end { margin-left: auto; display: inline-flex; align-items: center; gap: 0.75rem; flex-wrap: wrap; }
@@ -327,48 +335,58 @@ header.top-nav {
 .ws-stat > strong.td-neg { color: var(--danger); }
 .ws-stat-sep { width: 1px; background: var(--border); align-self: stretch; }
 /* Not enough width for one line: the numbers take a row of their own. */
-@media (max-width: 1800px) {
+@container ws (max-width: 92rem) {
   .ws-stats { order: 3; flex-basis: 100%; justify-content: flex-start; padding-top: 0.375rem; border-top: 1px solid var(--border-inner); }
+}
+/* Phone width: the stats wrap to two rows anyway, so keep the values apart. */
+@container ws (max-width: 30rem) {
+  .ws-stats { column-gap: 0.75rem; }
 }
 .ws-pane { min-width: 0; }
 /* SUMMARY TAB — a grid that fills the pane. The 1px gaps over a border-coloured
    background are the dividers, so every section meets its neighbours on one
-   hairline and the last row stretches to the bottom edge.
+   hairline and the last row stretches to the bottom edge. Raw and side share
+   one cell (.ov-a-col), so they stay together and any height the products
+   table adds collects below them rather than between them.
+   The layout follows the workspace's width (container `ws`):
      wide:    products | raw | side      medium:  products | raw
               bld      | bld | bld                products | side
-                                                  bld      | bld          */
+                                                  bld      | bld
+     narrow:  products / raw / side / bld, one column.
+   The products column never goes below the table's own width, so the table
+   is never cut off on the right; the raw/side column gives way instead. */
 .ws-overview {
   display: grid;
   gap: 1px;
   background: var(--border);
-  grid-template-columns: minmax(0, var(--main-window-width)) minmax(0, 1fr) minmax(0, 22rem);
-  grid-template-rows: auto 1fr;
-  grid-template-areas: "prod raw side" "bld bld bld";
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto auto 1fr;
+  grid-template-areas: "prod" "col" "bld";
   align-content: stretch;
 }
 .ov-area { background: #09090b; min-width: 0; }
 .ov-a-products { grid-area: prod; }
-.ov-a-raw { grid-area: raw; }
-.ov-a-side { grid-area: side; }
+.ov-a-col { grid-area: col; display: grid; gap: 1px; grid-template-rows: auto 1fr; background: var(--border); }
+.ov-a-col > * { background: #09090b; min-width: 0; }
 .ov-a-bld { grid-area: bld; }
 .ov-sec { min-width: 0; }
 .ov-a-side > .ov-sec + .ov-sec { border-top: 1px solid var(--border); }
 /* The summary grid stretches to its column here, whatever width
    renderSummaryTable asked for. */
 .ov-a-products .production-summary-wrap { max-width: none !important; }
-@media (max-width: 1800px) {
+/* Two columns once the products table's own width plus a raw column that
+   keeps its names whole both fit. Both grow with the root size, hence rem;
+   the 800px floor keeps tablets on one column. */
+@container ws (min-width: 800px) and (min-width: 46rem) {
   .ws-overview {
-    grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
-    grid-template-rows: auto auto 1fr;
-    grid-template-areas: "prod raw" "prod side" "bld bld";
+    grid-template-columns: minmax(min-content, 1.15fr) minmax(0, 1fr);
+    grid-template-rows: auto 1fr;
+    grid-template-areas: "prod col" "bld bld";
   }
 }
-@media (max-width: 900px) {
-  .ws-overview {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: none;
-    grid-template-areas: "prod" "raw" "side" "bld";
-  }
+@container ws (min-width: 83rem) {
+  .ws-overview { grid-template-columns: minmax(min-content, var(--main-window-width)) minmax(0, 1fr); }
+  .ov-a-col { grid-template-columns: minmax(0, 1fr) minmax(0, 22rem); grid-template-rows: none; }
 }
 .ov-head { display: flex; align-items: baseline; gap: 0.75rem; padding: 0.625rem 0.875rem 0.375rem; }
 .ov-sub { font-size: 0.6875rem; color: var(--text3); }
@@ -383,19 +401,39 @@ header.top-nav {
   -webkit-backdrop-filter: none;
 }
 
-/* Raw materials: a grid of short rows — name, a fixed-width meter against the
-   cap, used/cap, and the pickup buildings it takes. */
-.ov-raw-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 30rem), 1fr)); gap: 0.125rem 1.5rem; }
-.ov-raw {
+/* Raw materials: a grid of short rows — name, a short meter against the cap,
+   used/cap, and the pickup buildings it takes. The rows are subgrids of one
+   grid, so every column is as wide as its widest real entry and still lines
+   up from row to row. Packed left: the meter sits right after the name, not
+   across the pane; the trailing 1fr track only carries each row's divider to
+   the edge. The name keeps its full width; the meter gives way first (down to
+   2.5rem). The negative margin hides the gap before that trailing track. */
+.ov-a-raw { container: ovraw / inline-size; }
+.ov-raw-grid {
   display: grid;
-  /* packed left: the meter sits right after the name, not across the pane */
-  grid-template-columns: auto minmax(0, 11rem) 5rem 5.75rem 4rem;
-  justify-content: start;
+  grid-template-columns: auto max-content minmax(2.5rem, 5rem) max-content max-content minmax(0, 1fr);
+  gap: 0.125rem 0.5rem;
+  margin-right: -0.5rem;
+}
+.ov-raw {
+  grid-column: span 6;
+  display: grid;
+  grid-template-columns: subgrid;
   align-items: center;
-  gap: 0.5rem;
   min-height: 1.875rem;
+  margin-right: 0.5rem;
   font-size: 0.75rem;
   border-bottom: 1px solid var(--border-inner);
+}
+/* Wide enough for two runs of rows side by side (3440-class screens). */
+@container ovraw (min-width: 44rem) {
+  .ov-raw-grid { grid-template-columns: repeat(2, auto max-content minmax(2.5rem, 5rem) max-content max-content minmax(0, 1fr)); }
+}
+/* A narrow column: the meter stays at its shortest, and the name takes the
+   rest — shrinking only as a last resort rather than push the row out of its
+   box. */
+@container ovraw (max-width: 22rem) {
+  .ov-raw-grid { grid-template-columns: auto minmax(0, max-content) 2.5rem max-content max-content minmax(0, 1fr); }
 }
 .ov-raw.idle { opacity: 0.5; }
 .ov-meter { height: 0.3125rem; border-radius: 3px; background: var(--bg-raised); overflow: hidden; }
@@ -407,9 +445,11 @@ header.top-nav {
 .ov-val { text-align: right; white-space: nowrap; }
 .ov-pick { display: inline-flex; align-items: center; justify-content: flex-end; gap: 0.1875rem; color: var(--text2); font-size: 0.6875rem; white-space: nowrap; }
 
-/* Buildings: a grid of compact entries; what each building type is doing
-   shows as icon chips with their building counts, never as a long bar. */
-.ov-bld-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 17rem), 1fr)); gap: 0.5rem; }
+/* Buildings: a regular grid of compact, equal cards, narrow enough that ~7 fit
+   across a wide screen. Top line: icon, name, building count. Second line:
+   what the buildings make (chips) and their power. Power sits under the
+   count rather than beside it, which is what keeps the cards narrow. */
+.ov-bld-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 14rem), 1fr)); gap: 0.5rem; }
 .ov-bld {
   min-width: 0;
   padding: 0.5rem 0.625rem;
@@ -419,10 +459,20 @@ header.top-nav {
 }
 .ov-bld.over { border-color: color-mix(in srgb, var(--danger) 55%, var(--border)); }
 .ov-bld.over .ov-bld-head .ov-name { color: var(--danger); }
-.ov-bld-head { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; align-items: center; gap: 0.5rem; font-size: 0.75rem; }
+.ov-bld-head { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 0.5rem; font-size: 0.75rem; }
 .ov-bld-head .ov-val { font-weight: 600; color: var(--text); }
-.ov-pow { text-align: right; color: var(--text2); font-size: 0.6875rem; min-width: 3.5rem; }
-.ov-chips { display: flex; flex-wrap: wrap; gap: 0.25rem; margin: 0.375rem 0 0 1.75rem; }
+/* a long name wraps to a second line rather than being cut off */
+.ov-bld-head .ov-name {
+  white-space: normal;
+  line-height: 1.25;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+.ov-bld-foot { display: flex; align-items: flex-start; justify-content: space-between; gap: 0.5rem; margin-top: 0.375rem; padding-left: 1.75rem; }
+/* margin-left: right-aligned even when it wraps under the chips */
+.ov-pow { margin-left: auto; color: var(--text2); font-size: 0.6875rem; white-space: nowrap; line-height: 1.4rem; }
+.ov-chips { display: flex; flex-wrap: wrap; gap: 0.25rem; min-width: 0; }
 .ov-chip {
   display: inline-flex;
   align-items: center;
@@ -436,8 +486,52 @@ header.top-nav {
 }
 .ov-chip b { font-weight: 500; color: var(--text); }
 .ov-bld .ov-chip { background: #18181b; border-color: var(--border); }
-.ov-chip.bin { padding-left: 0.3125rem; }
-.ov-chip.bin b { margin-right: 0.125rem; }
+/* a bin chip is icon + rate pairs; too wide for its card, it wraps between
+   pairs rather than running into the power figure */
+.ov-chip.bin { flex-wrap: wrap; gap: 0.0625rem 0.3125rem; }
+.ov-pair { display: inline-flex; align-items: center; gap: 0.1875rem; }
+/* chips open the hover card below (usage_views.js uvOvTipShow) */
+.ov-bld .ov-chip[data-ov-tip] { cursor: default; }
+.ov-bld .ov-chip[data-ov-tip]:hover { border-color: var(--border2); }
+.ov-chip:focus { outline: none; }
+.ov-chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+/* Buildings chip hover card: the Recipes dialog's formula card (.rcp-card)
+   without its switch, numbers per minute for this plan. Fixed on <body>, so the
+   pane's scroll box cannot clip it; pointer-events off, so it never steals the
+   hover from the chip under it. */
+.ov-tip {
+  position: fixed;
+  z-index: 300;
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+  max-width: calc(100vw - 1rem);
+  padding: 0.4375rem 0.5rem 0.5rem;
+  background: #111113;
+  border: 1px solid var(--border);
+  border-radius: 0.3125rem;
+  box-shadow: 0 8px 24px rgba(0,0,0,.6);
+  pointer-events: none;
+}
+.ov-tip[hidden] { display: none; }
+.ov-tip-head { display: flex; align-items: center; gap: 0.3125rem; font-size: 0.6875rem; color: var(--text2); white-space: nowrap; }
+.ov-tip-head .uv-num { color: var(--text); font-weight: 600; }
+.ov-tip-unit { margin-left: auto; padding-left: 1rem; color: var(--text3); }
+.ov-tip .rcp-card-title { display: flex; gap: 0.5rem; white-space: normal; }
+.ov-tip .rcp-card-title .uv-num { margin-left: auto; color: var(--text); white-space: nowrap; }
+.ov-tip .rcp-card-body { width: auto; }
+/* Rates run to five digits and beyond, so the count moves under the icon,
+   inside the tile, and the tile widens to fit it: nothing clipped, nothing
+   drawn over the icon. */
+.ov-tip .rcp-slots { flex-wrap: nowrap; align-items: stretch; }
+.ov-tip .rcp-slot { display: flex; flex-direction: column; align-items: center; width: auto; min-width: var(--rcp-slot); height: auto; min-height: var(--rcp-slot); }
+.ov-tip .rcp-slot-img { width: calc(var(--rcp-slot) - 2px); height: calc(var(--rcp-slot) - 3px); flex: none; }
+.ov-tip .rcp-slot-n { position: static; padding: 0 0.1875rem 0.0625rem; background: none; white-space: nowrap; }
+.ov-tip .rcp-conv { width: auto; min-width: 2.4rem; }
+.ov-tip .rcp-time { white-space: nowrap; }
+.ov-tip-note { display: flex; align-items: center; gap: 0.25rem; padding: 0.25rem 0.15rem 0; font-size: 0.625rem; color: var(--text3); }
+.ov-tip-note .uv-num { color: var(--text2); }
 
 /* Balance and Metastorage (left column). */
 .ov-bal, .ov-meta { display: flex; align-items: center; gap: 0.4375rem; min-height: 1.625rem; font-size: 0.75rem; }
@@ -501,11 +595,25 @@ header.top-nav {
   box-shadow: 0 24px 64px rgba(0, 0, 0, 0.65);
   overflow: hidden;
 }
-/* Prices and Saved size to their content (up to the window); Recipes keeps a
-   fixed height so its long list doesn't jump while you filter it. */
+/* Prices and Saved size to their content (up to the window); their widths
+   follow what they hold (Prices: two columns of pairs, three once there are
+   more than 16, so the card stays near 2:1). Empty, they keep a
+   floor height with the message in the middle, so they read as a card rather
+   than a one-line strip. Recipes keeps a fixed size so its long list doesn't
+   jump while you filter it. */
 #page-prices.modal > .body-area.standalone,
 #page-saved.modal > .body-area.standalone { height: auto; max-height: 100%; }
-#page-saved.modal > .body-area.standalone { width: min(56rem, 100%); }
+#page-prices.modal > .body-area.standalone { width: min(40rem, 100%); }
+#page-prices.modal > .body-area.standalone:has(#price-config-list > .item-row:nth-child(17)) { width: min(66rem, 100%); }
+#page-saved.modal > .body-area.standalone { width: min(44rem, 100%); }
+#page-prices.modal > .body-area.standalone:has(#price-config-list > .empty-state),
+#page-saved.modal > .body-area.standalone:has(#saved-list > .empty-state) { min-height: min(16rem, 100%); }
+#page-prices .modal-body, #page-saved .modal-body { display: flex; flex-direction: column; }
+/* The list keeps its full height and the body scrolls: as a shrinkable flex
+   item with overflow:hidden (.result-table-wrap) it clipped its last rows. */
+#price-config-list { flex: none; }
+#saved-list:has(> .empty-state) { flex: 1; justify-content: center; }
+#price-config-list:has(> .empty-state) { flex: 1; align-content: center; }
 /* Prices: a grid of name / price pairs rather than one long column. */
 #price-config-list.result-table-wrap {
   display: grid;
@@ -514,6 +622,9 @@ header.top-nav {
   padding: 0.5rem 1rem 0.75rem;
 }
 #price-config-list > .empty-state { grid-column: 1 / -1; }
+/* Long names (the filled bottles differ only at the end) wrap rather than
+   end in identical ellipses. */
+#price-config-list .item-name { white-space: normal; overflow-wrap: break-word; line-height: 1.3; }
 .page.modal .mat-page-head {
   flex: none;
   position: relative;
@@ -521,11 +632,11 @@ header.top-nav {
   background: var(--bg-raised);
   border-bottom: 1px solid var(--border);
 }
+/* Level with the header's first row, however many rows its controls wrap to. */
 .modal-close {
   position: absolute;
-  top: 50%;
+  top: 0.625rem;
   right: 0.625rem;
-  transform: translateY(-50%);
   width: 1.75rem;
   height: 1.75rem;
   display: grid;
@@ -660,19 +771,29 @@ body.modal-open { overflow: hidden; }
 .collapse-btn .chevron { display: inline-block; transition: transform 0.25s cubic-bezier(.4,0,.2,1); }
 .panel.collapsed .chevron { transform: rotate(-90deg); }
 
+/* Expanded, a panel body is exactly as tall as its content, however long the
+   list grows; the collapse still animates, by interpolating between height
+   0 and auto (browsers without interpolate-size simply snap). */
 .panel-body {
   padding: 0.5625rem 0.625rem;
   overflow: hidden;
-  max-height: 2000px;
-  transition: max-height 0.3s cubic-bezier(.4,0,.2,1), padding 0.3s cubic-bezier(.4,0,.2,1), opacity 0.25s ease;
+  height: auto;
+  interpolate-size: allow-keywords;
+  transition: height 0.3s cubic-bezier(.4,0,.2,1), padding 0.3s cubic-bezier(.4,0,.2,1), opacity 0.25s ease, visibility 0.3s;
   opacity: 1;
 }
 
+/* visibility (switched at the end of the collapse, at the start of the
+   expand) takes a collapsed panel's controls out of the Tab order. */
 .panel.collapsed .panel-body {
-  max-height: 0 !important;
+  height: 0 !important;
   padding-top: 0;
   padding-bottom: 0;
   opacity: 0;
+  visibility: hidden;
+}
+@media (prefers-reduced-motion: reduce) {
+  .panel-body, .collapse-btn .chevron, .side-pane { transition: none; }
 }
 
 .panel.collapsed .panel-head { border-bottom-color: transparent; }
@@ -721,8 +842,11 @@ body.modal-open { overflow: hidden; }
   font-size: 0.75rem;
 }
 
-/* Sub-heading hint beside a page title. */
+/* Sub-heading hint beside a page title. In a dialog header it is the part
+   that gives way: it wraps onto a second line before the controls after it
+   are pushed onto a row of their own. */
 .page-head-hint { font-size: 0.6875rem; color: var(--text2); }
+.mat-page-head > .page-head-hint { flex: 1 1 12rem; max-width: max-content; min-width: 0; }
 
 /* ITEM ROWS */
 /* Right padding matches the production list's so every panel's ✕ lands on the
@@ -1001,6 +1125,56 @@ body.modal-open { overflow: hidden; }
 .phase-btn:hover { border-color: var(--accent); color: var(--text); }
 .phase-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .phase-default { margin-left: 0.25rem; }
+
+/* Forge efficiency (items per Xiragen), the last row of Facility Limits, under
+   its add row: so the rule that separates it sits above it, and nothing below
+   it but the panel's own edge. */
+.forge-eff-row {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  margin-top: 0.5rem;
+  padding-top: 0.5rem;
+  padding-bottom: 0;
+  border-bottom: 0;
+  border-top: 1px solid var(--border-inner);
+  row-gap: 0.125rem;
+}
+.forge-eff-range {
+  flex: 1 1 7rem;
+  min-width: 6rem;
+  max-width: 12rem;
+  height: 1rem;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+.forge-eff-range:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.help-link {
+  display: inline-flex;
+  align-items: center;
+  color: var(--text3);
+  border-radius: 50%;
+  transition: color 0.12s;
+}
+.help-link svg { width: 0.875rem; height: 0.875rem; }
+.help-link:hover { color: var(--accent); }
+.help-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.forge-eff-row .forge-eff-num {
+  flex: none;
+  width: 4.25rem;
+  text-align: right;
+}
+/* Second line: the layout name on the left, the unit on the right. */
+.forge-eff-foot {
+  flex-basis: 100%;
+  display: flex;
+  justify-content: space-between;
+  gap: 0.5rem;
+  font-size: 0.625rem;
+  color: var(--text3);
+}
+.forge-eff-caption { min-width: 0; overflow-wrap: anywhere; }
+.forge-eff-unit { flex: none; white-space: nowrap; }
 .add-row {
   display: flex;
   gap: 0.3125rem;
@@ -1202,9 +1376,10 @@ body.modal-open { overflow: hidden; }
   stroke-linejoin: round;
 }
 
-/* Narrow screens: short labels ("Calc", "Lab") rather than two identical icons. */
+/* Narrow workspace: short labels ("Calc", "Lab") rather than two identical
+   icons, so the links stay on the tabs' row. */
 .open-calc-btn .lbl-short { display: none; }
-@media (max-width: 768px) {
+@container ws (max-width: 48rem) {
   .open-calc-btn .lbl-long { display: none; }
   .open-calc-btn .lbl-short { display: inline; }
 }
@@ -1355,7 +1530,9 @@ tr:hover td { background: rgba(255,255,255,.02); }
 .snap-row > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .snap-caret { width: 0.875rem; height: 0.875rem; color: var(--text3); transition: transform 0.12s; }
 .snap-row[open] .snap-caret { transform: rotate(90deg); }
-.snap-name { font-weight: 600; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* A long name wraps inside its column (the row's controls stay centred on it)
+   rather than being cut with nowhere else to read it. */
+.snap-name { font-weight: 600; color: var(--text); overflow-wrap: anywhere; line-height: 1.35; }
 .snap-when { color: var(--text3); font-size: 0.6875rem; white-space: nowrap; }
 .snap-icons { display: inline-flex; align-items: center; gap: 0.125rem; }
 .snap-ico { width: 1.125rem; height: 1.125rem; object-fit: contain; }
@@ -1371,7 +1548,8 @@ tr:hover td { background: rgba(255,255,255,.02); }
 .snap-del svg { width: 0.875rem; height: 0.875rem; }
 .snap-row > .sum-grid-scroll { padding: 0 1rem 0.75rem 2.6rem; }
 @media (max-width: 640px) {
-  .snap-row > summary { grid-template-columns: auto minmax(0, 1fr) auto auto; }
+  /* caret, name, net, Load, delete: five columns, so delete stays on the row */
+  .snap-row > summary { grid-template-columns: auto minmax(0, 1fr) auto auto auto; }
   .snap-when, .snap-icons { display: none; }
 }
 
@@ -1682,7 +1860,22 @@ tr:hover td { background: rgba(255,255,255,.02); }
   gap: 0;
 }
 .tog-wrap.tog-disabled { opacity: 0.35; pointer-events: none; }
-.tog-cb { display: none; }
+/* The checkbox is hidden from view but stays in the tab order, so Tab reaches
+   every switch and Space flips it natively (its onchange runs as on a click).
+   The switch's container anchors it, so it adds no scroll area anywhere. */
+.tog-wrap, .rcp-filter { position: relative; }
+.tog-cb {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+.tog-cb:focus-visible + .tog-track { outline: 2px solid var(--accent); outline-offset: 2px; }
+.tog-wrap.tog-disabled .tog-cb { visibility: hidden; }
 .tog-track {
   width: 1.75rem;
   height: 1rem;
@@ -1830,6 +2023,8 @@ tr:hover td { background: rgba(255,255,255,.02); }
 }
 .mat-search-item:last-child { border-bottom: none; }
 .mat-search-item:hover { background: rgba(255,255,255,.04); }
+/* The keyboard-highlighted option: the accent edge marks it apart from hover. */
+.mat-search-item.active { background: rgba(255,255,255,.08); box-shadow: inset 2px 0 0 var(--accent); }
 
 .mat-search-empty {
   padding: 0.75rem;
@@ -1871,8 +2066,10 @@ tr:hover td { background: rgba(255,255,255,.02); }
   html:has(.app.side-mobile-open) { overflow: hidden; }
 
   /* main box fills the width — side-pane is no longer in the grid — and the
-     page scrolls rather than the box */
-  .page-layout { display: block; }
+     page scrolls rather than the box. It still reaches the footer when its
+     content is short, so the background art never shows between them. */
+  .page-layout { display: flex; flex-direction: column; }
+  #page-main .body-area { flex: 1 0 auto; }
 }
 
 /* =========================================================
@@ -1951,13 +2148,15 @@ tr:hover td { background: rgba(255,255,255,.02); }
 
 #recipe-config-list.result-table-wrap { padding: 0.25rem 0.875rem; }
 
+/* The filter and the bulk buttons are one cluster at the right end of the
+   header; when the header wraps they move down together. */
+.rcp-actions, .price-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem; margin-left: auto; }
 .rcp-bulk { display: flex; gap: 0.375rem; }
 
 .rcp-filter {
   display: inline-flex;
   align-items: center;
   gap: 0.375rem;
-  margin-left: auto;
   font-size: 0.6875rem;
   color: var(--text2);
   cursor: pointer;
@@ -2263,13 +2462,33 @@ tr:hover td { background: rgba(255,255,255,.02); }
 
 /* Tree — the list at a readable width (numbers sit right after the names, not
    a screen away) with the row details docked beside it, as in Graph. */
-.uv-tree-body { display: grid; grid-template-columns: minmax(0, 1fr) minmax(18rem, 24rem); min-height: 0; }
-.uv-tree { max-height: 34rem; overflow: auto; min-width: 0; }
-.uv-trow {
+/* The details column follows the workspace's width with no steps: 12.5rem
+   on a narrow one, easing to 15rem, held there while the list grows, then
+   widening one rem per rem to 24rem while the list holds its width. */
+.uv-tree-body {
   display: grid;
-  /* name (capped, so the numbers stay close), rate, facility, share, then the
-     raw materials the branch draws (or outputs it reaches) filling the rest */
-  grid-template-columns: minmax(12rem, 28rem) 5.5rem 6.5rem 3.75rem minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr) clamp(12.5rem, max(min(15rem, 50cqi - 9.5rem), 100cqi - 54rem), 24rem);
+  min-height: 0;
+}
+/* Its rows drop columns by the tree's own width (container `uvtree`).
+   The rows are subgrids of one grid, so each column is as wide as its widest
+   real entry and still lines up from row to row: the name as long as the
+   longest name (capped, so the numbers stay close), the rate and facility as
+   wide as their widest values, the share bar, then the raw materials the
+   branch draws (or outputs it reaches) filling the rest. A narrow tree cuts
+   the names last; the numbers keep their width. */
+.uv-tree {
+  max-height: 34rem; overflow: auto; min-width: 0; container: uvtree / inline-size;
+  display: grid;
+  grid-template-columns: fit-content(28rem) max-content max-content auto minmax(0, 1fr);
+  align-content: start;
+  column-gap: 0.5rem;
+}
+.uv-trunc { grid-column: 1 / -1; }
+.uv-trow {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: subgrid;
   align-items: center;
   gap: 0.5rem;
   min-height: 1.875rem;
@@ -2298,10 +2517,11 @@ tr:hover td { background: rgba(255,255,255,.02); }
 .uv-faccol { display: flex; align-items: center; min-width: 0; overflow: hidden; }
 .uv-fac { display: inline-flex; align-items: center; gap: 0.25rem; white-space: nowrap; color: var(--text2); }
 .uv-fac.dim { color: var(--text3); }
-.uv-share { height: 0.3125rem; border-radius: 3px; background: var(--bg-raised); overflow: hidden; }
+.uv-share { width: 3.75rem; height: 0.3125rem; border-radius: 3px; background: var(--bg-raised); overflow: hidden; }
 .uv-share > i { display: block; height: 100%; background: var(--text3); border-radius: 3px; }
 .uv-trow.root .uv-share > i { background: var(--accent); }
-.uv-rawchips { display: flex; gap: 0.625rem; padding-left: 0.5rem; color: var(--text2); font-size: 0.6875rem; font-weight: 400; min-width: 0; overflow: hidden; }
+/* wraps (rarely) to a second line rather than cutting a number off unmarked */
+.uv-rawchips { display: flex; flex-wrap: wrap; gap: 0.125rem 0.625rem; padding-left: 0.5rem; color: var(--text2); font-size: 0.6875rem; font-weight: 400; min-width: 0; overflow: hidden; }
 .uv-rawchips > span { display: inline-flex; align-items: center; gap: 0.1875rem; white-space: nowrap; }
 .uv-tree.focusing .uv-trow:not(.head) { opacity: 0.55; }
 .uv-tree.focusing .uv-trow.is-path, .uv-tree.focusing .uv-trow.is-sub { opacity: 0.85; }
@@ -2356,7 +2576,14 @@ tr:hover td { background: rgba(255,255,255,.02); }
 .ug-top {
   position: absolute; top: 0.5rem; left: 0.5rem; right: 0.5rem; display: flex; align-items: center; gap: 0.5rem;
   pointer-events: none;
+  /* keyed on the canvas's own width: Details beside it can make it narrow
+     on any screen */
+  container: ugtop / inline-size;
 }
+/* A narrow canvas drops the hint before the buttons' labels would wrap,
+   then the labels (the icons and their aria-labels stay). */
+@container ugtop (max-width: 32rem) { .ug-hint { display: none; } }
+@container ugtop (max-width: 16rem) { .ug-btn span { display: none; } }
 .ug-hint { font-size: 0.625rem; color: var(--text3); background: rgba(9,9,11,0.75); padding: 0.1875rem 0.375rem; border-radius: 3px; }
 .ug-top-actions { margin-left: auto; display: flex; gap: 0.3125rem; pointer-events: auto; }
 .ug-btn, .ug-ctl {
@@ -2365,7 +2592,7 @@ tr:hover td { background: rgba(255,255,255,.02); }
   font: inherit; font-size: 0.625rem; font-weight: 600; border-radius: 0.25rem;
   transition: border-color 0.12s, color 0.12s;
 }
-.ug-btn { padding: 0.25rem 0.4375rem; }
+.ug-btn { padding: 0.25rem 0.4375rem; white-space: nowrap; }
 .ug-btn:hover, .ug-ctl:hover { border-color: var(--accent); color: var(--text); }
 .ug-btn:disabled { opacity: 0.7; cursor: progress; }
 .ug-btn:focus-visible, .ug-ctl:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
@@ -2408,8 +2635,26 @@ tr:hover td { background: rgba(255,255,255,.02); }
 .ug-empty { margin: 0; }
 .ug-pinned { font-size: 0.625rem; }
 
-/* Cost — one grid: each output's headline lives in its column header. */
+/* Cost — one grid: each output's headline lives in its column header. The row
+   names stay pinned at the left while the columns scroll under them, and the
+   header row stays pinned at the top while the rows scroll under it; on
+   desktop the scroller fills the pane, so both its scrollbars are on screen.
+   The header's rules are drawn as inset shadows: a collapsed border stays
+   behind with the table when the cell sticks. */
 .uv-cscroll { overflow-x: auto; }
+.uv-matrix tbody th[scope="row"], .uv-matrix thead th:first-child {
+  position: sticky; left: 0; z-index: 1; background: #09090b;
+}
+.uv-matrix thead th {
+  position: sticky; top: 0; z-index: 2; background: #09090b;
+  border-bottom-color: transparent; box-shadow: inset 0 -1px 0 var(--border-inner);
+}
+.uv-matrix thead th:first-child { z-index: 3; }
+/* The last column (Cap) takes any spare width, so on a wide pane the numbers
+   stay packed beside their row names instead of spreading across it. */
+.uv-matrix thead th:last-child, .uv-matrix td.uv-capcol { width: 100%; text-align: left; }
+.uv-matrix tbody tr:not(.uv-grp):hover > th[scope="row"] { background: linear-gradient(var(--bg-raised), var(--bg-raised)), #09090b; }
+.uv-grp-l { position: sticky; left: 0.625rem; display: inline-block; }
 .uv-matrix { border-collapse: collapse; width: 100%; font-size: 0.6875rem; }
 .uv-matrix th, .uv-matrix td {
   padding: 0.375rem 0.625rem; border-bottom: 1px solid var(--border-inner); text-align: right; white-space: nowrap;
@@ -2418,8 +2663,8 @@ tr:hover td { background: rgba(255,255,255,.02); }
 }
 .uv-matrix tbody th { text-align: left; font-weight: 500; color: var(--text); }
 .uv-matrix thead th { font-weight: 500; color: var(--text2); vertical-align: bottom; padding-top: 0.625rem; }
-.uv-matrix thead th.uv-tcol { border-bottom: 2px solid var(--c); cursor: default; transition: opacity 0.12s; }
-.uv-th { display: inline-flex; flex-direction: column; align-items: flex-end; gap: 0.125rem; }
+.uv-matrix thead th.uv-tcol { border-bottom: 2px solid transparent; box-shadow: inset 0 -2px 0 var(--c); cursor: default; transition: box-shadow 0.12s; }
+.uv-th { display: inline-flex; flex-direction: column; align-items: flex-end; gap: 0.125rem; transition: opacity 0.12s; }
 .uv-th-name { display: inline-flex; align-items: center; gap: 0.3125rem; color: var(--text); font-weight: 600; max-width: 11rem; }
 .uv-th-name > span { overflow: hidden; text-overflow: ellipsis; }
 .uv-th-meta { color: var(--text3); font-size: 0.625rem; }
@@ -2432,30 +2677,60 @@ tr:hover td { background: rgba(255,255,255,.02); }
 .uv-tot { color: var(--text); font-weight: 600; }
 .uv-split { display: flex; width: 5.5rem; height: 0.375rem; border-radius: 2px; overflow: hidden; background: var(--bg-raised); margin-left: auto; }
 .uv-split i { display: block; height: 100%; }
+/* A mid-width workspace (fhd with the pane open) fits the whole table, Cap
+   included, with slightly tighter cells. */
+@container ws (max-width: 80rem) {
+  .uv-matrix th, .uv-matrix td { padding-inline: 0.5rem; }
+  .uv-split { width: 4.5rem; }
+}
 .uv-matrix tbody tr:not(.uv-grp):hover > * { background: var(--bg-raised); }
-.uv-cost.col-focus .uv-cell:not(.cf), .uv-cost.col-focus .uv-tcol:not(.cf) { opacity: 0.3; }
+/* The header cells stay opaque (they are sticky, with rows under them): their
+   content and colour key dim instead of the cell. */
+.uv-cost.col-focus .uv-cell:not(.cf), .uv-cost.col-focus .uv-tcol:not(.cf) > .uv-th { opacity: 0.3; }
+.uv-cost.col-focus .uv-tcol:not(.cf) { box-shadow: inset 0 -2px 0 color-mix(in srgb, var(--c) 30%, #09090b); }
 
-@media (max-width: 1300px) {
-  .uv-trow { grid-template-columns: minmax(0, 1fr) 5.5rem 6.5rem 3.75rem; }
-  .uv-trow > .uv-rawchips { display: none; }
+/* Tree: the details column narrows on a mid-width workspace so the list keeps
+   the width (see .uv-tree-body). Too narrow for the chips beside the names,
+   the rows drop them (their empty track keeps the numbers beside the names);
+   narrower still, the share bar goes too, before the names are cut. */
+@container uvtree (max-width: 45rem) {
+  .uv-trow > .uv-rawchips, .uv-trow > .uv-h-rawchips { display: none; }
+}
+@container uvtree (max-width: 35rem) {
+  .uv-trow > .uv-share, .uv-trow > .uv-h-share { display: none; }
 }
 @media (max-width: 560px) {
-  .uv-trow { grid-template-columns: minmax(0, 1fr) 4.25rem 4.5rem; }
-  .uv-trow > .uv-share { display: none; }
   .ug-hint { display: none; }
   .ug-btn span { display: none; }
   /* the minimap would cover too much of a phone-sized canvas */
   .ug-minimap { display: none !important; }
 }
-/* Narrow: details go under the canvas / tree instead of beside it. */
+/* Narrow: details go under the canvas / tree instead of beside it, as tall
+   as their content (the page scrolls, not a box inside it). */
 @media (max-width: 900px) {
   .ug-body { flex-direction: column; }
-  .ug-inspector { flex: none; max-height: 16rem; border-left: 0; border-top: 1px solid var(--border); }
-  .uv-tree-body { grid-template-columns: minmax(0, 1fr); }
-  .uv-focusbar { border-left: 0; border-top: 1px solid var(--border); max-height: 16rem; }
+  .ug-inspector { flex: none; max-height: none; border-left: 0; border-top: 1px solid var(--border); }
+  .uv-tree-body { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 1fr; }
+  .uv-focusbar { border-left: 0; border-top: 1px solid var(--border); max-height: none; }
+}
+/* Page-scroll layout (drawer side pane): the active view takes the main
+   box's full height, down to the footer; the canvas (or, under the tree,
+   the details) takes whatever its content leaves, so no empty band remains. */
+@media (max-width: 1100px) {
+  #usage-view:not([hidden]) { flex: 1 0 auto; display: flex; flex-direction: column; }
+  #usage-view > .uv-tree-wrap, #usage-view > .ug-wrap { flex: 1 0 auto; display: flex; flex-direction: column; }
+  #usage-view .uv-tree-body { flex: 1 0 auto; }
+  /* ...but never taller than the window under the top nav: on a short window
+     the zoom controls and minimap stay on screen, and there is page left to
+     scroll by beside the canvas. */
+  #usage-view .ug-wrap:not(.ug-max):not(:fullscreen) .ug-stage { max-height: max(16rem, calc(100svh - var(--top-nav-height, 3rem) - 1rem)); }
+  #usage-view .uv-tree { max-height: min(34rem, max(14rem, calc(100svh - var(--top-nav-height, 3rem) - 4rem))); }
+  /* The Cost table scrolls inside a window-tall box, so its sticky header and
+     names hold and both scrollbars are on screen. */
+  #usage-view .uv-cscroll { max-height: calc(100svh - var(--top-nav-height, 3rem) - 1rem); overflow: auto; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .uv-trow, .uv-caret svg, .ug-edge, .ug-elabel, .ug-node, .uv-tcol { transition: none; }
+  .uv-trow, .uv-caret svg, .ug-edge, .ug-elabel, .ug-node, .uv-tcol, .uv-th { transition: none; }
 }
 
 /* ── WORKSPACE: FILL THE WINDOW (desktop) ────────────────────────────────────
@@ -2477,29 +2752,61 @@ tr:hover td { background: rgba(255,255,255,.02); }
   #usage-view .uv-tree-body { flex: 1; grid-template-rows: minmax(0, 1fr); }
   #usage-view .uv-tree { max-height: none; }
   #usage-view > .ug-wrap { flex: 1; min-height: 0; }
+  #usage-view > .uv-cost { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  #usage-view .uv-cscroll { flex: 1 1 auto; min-height: 0; overflow: auto; }
   #usage-view .ug-wrap:not(.ug-max):not(:fullscreen) .ug-stage { height: auto; min-height: 16rem; }
   #usage-view .ug-wrap .ug-inspector { max-height: none; }
 }
-/* Phones: dialogs become full-screen sheets (header pinned, ✕ top-right),
-   buildings go two-up, and the footer's notice gets its own line. */
+/* Tablets and phones: Recipes becomes a full-screen sheet (header pinned,
+   ✕ top-right); Prices and Saved, which hold far less, only do so on phones
+   (below) and stay centred cards up to there. Buildings go two-up, and the
+   footer's notice gets its own line. */
 @media (max-width: 768px) {
-  .page.modal { padding: 0; }
-  .page.modal > .body-area.standalone,
-  #page-prices.modal > .body-area.standalone,
-  #page-saved.modal > .body-area.standalone { width: 100%; height: 100%; max-height: none; border-radius: 0; border: 0; }
+  #page-recipes.modal { padding: 0; }
+  #page-recipes.modal > .body-area.standalone { width: 100%; height: 100%; max-height: none; border-radius: 0; border: 0; }
   .page.modal .mat-page-head { padding-top: 0.75rem; }
-  .modal-close { top: 0.5rem; transform: none; }
+  .modal-close { top: 0.5rem; }
   .ov-bld-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.375rem; }
   .ov-bld { padding: 0.375rem 0.5rem; }
-  .ov-bld-head { grid-template-columns: auto minmax(0, 1fr) auto; }
   .ov-bld-head .ov-name { white-space: normal; line-height: 1.25; }
-  /* power keeps its place, on a line of its own under the name */
-  .ov-bld-head .ov-pow { grid-column: 2 / -1; text-align: left; min-width: 0; }
-  .ov-chips { margin-left: 0; }
+  .ov-bld-foot { padding-left: 0; flex-wrap: wrap; }
   .app-footer { flex-wrap: wrap; row-gap: 0.25rem; padding-block: 0.375rem; }
   .footer-item { white-space: nowrap; }
   .app-footer > .footer-item:first-child { flex-basis: 100%; font-size: 0.625rem; white-space: normal; line-height: 1.35; }
   .app-footer .footer-github { margin-left: 0; }
   .top-actions { gap: 0.1875rem; }
   .top-btn { padding: 0.25rem 0.4375rem; gap: 0.25rem; font-size: 0.6875rem; }
+}
+@media (max-width: 560px) {
+  .page.modal { padding: 0; }
+  #page-prices.modal > .body-area.standalone,
+  #page-saved.modal > .body-area.standalone { width: 100%; height: 100%; max-height: none; border-radius: 0; border: 0; }
+}
+
+/* Touch: small controls keep their look but get a hit area of about 32px,
+   from a transparent layer around them (vertical only where neighbours sit
+   flush side by side). */
+@media (pointer: coarse) {
+  .tab, .top-btn, .open-calc-btn, .phase-btn, .icon-btn, .side-toggle, .tog-wrap, .ug-ctl, .ug-btn, .uv-seg button, .help-link,
+  .uv-caret, .uv-link, .raw-profile-btn, .btn-load-snapshot, .btn-save-snapshot { position: relative; }
+  .tab::after, .top-btn::after, .open-calc-btn::after, .phase-btn::after, .uv-seg button::after,
+  .icon-btn::after, .side-toggle::after, .tog-wrap::before, .ug-ctl::after, .ug-btn::after, .help-link::after,
+  .uv-caret::after, .uv-link::after, .raw-profile-btn::after, .btn-load-snapshot::after, .btn-save-snapshot::after {
+    content: '';
+    position: absolute;
+    inset: -7px 0;
+  }
+  .phase-btn::after { inset: -8px 0; }
+  .icon-btn::after, .side-toggle::after, .ug-ctl::after, .uv-caret::after { inset: -6px; }
+  .uv-link::after { inset: -4px -2px; }
+  .raw-profile-btn::after { inset: -4px 0; }
+  .btn-load-snapshot::after, .btn-save-snapshot::after { inset: -2px 0; }
+  .help-link::after { inset: -10px; }
+  .tog-wrap::before { inset: -9px -4px; }
+  /* Inputs cannot carry the layer: the slider's box grows around its
+     unchanged track, and every number box in the side pane and the dialogs
+     grows itself to the same height. */
+  .forge-eff-range, .forge-eff-row .forge-eff-num,
+  .side-pane .num-input, .side-pane .prod-rate-display, .side-pane .fac-num-input,
+  .page.modal .num-input { min-height: 2rem; }
 }
