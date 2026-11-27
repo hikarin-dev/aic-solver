@@ -1353,6 +1353,8 @@ header.top-nav > .region-toggle + .top-actions { margin-left: 0; }
   border-top: 1px solid var(--border-inner);
 }
 #panel-adv .prod-options-row:last-child { padding-bottom: 0; border-bottom: 0; }
+/* Its switches read as a settings list: name on the left, switch on the right. */
+#panel-adv .prod-option-control { flex: 1; justify-content: space-between; }
 .forge-eff-range {
   flex: 1 1 7rem;
   min-width: 6rem;
