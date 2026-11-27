@@ -107,7 +107,7 @@ let prices = {};           // === profilePrices[priceProfileId]
 
 async function loadPrices() {
   try {
-    const r = await fetch('assets/price.json');
+    const r = await fetch('assets/price.json?v=' + (window.APP_BUILD || ''));
     if (r.ok) {
       const data = await r.json();
       priceProfiles = (data.profiles || []).map(p => ({
@@ -151,10 +151,11 @@ function selectPriceProfile(profileId) {
    REGION
    A price profile and the raw-limit preset with the same id are one region
    (rawLimitProfiles in recipes.json, which also carries its colour). The
-   region toggle (top bar, Prices dialog: setRegion) loads both, so the active
-   price profile is the region the workspace is on; the Products header and
-   the Prices dialog wear its colour. Editing a raw limit by hand changes
-   neither: the Raw Resource Limits tag just reads Custom.
+   active price profile is the region the workspace is on; the region toggle
+   (top bar, Prices dialog: setRegion) switches it, and with it the whole
+   side pane (see REGION PROFILES). The Products header and the Prices dialog
+   wear the region's colour. Editing a raw limit by hand does not change the
+   region: the Raw Resource Limits tag just reads Custom.
 ═══════════════════════════════════════════════ */
 function regionProfile(id) {
   return (window.RECIPES_DB?.rawLimitProfiles || []).find(p => p.id === id);
@@ -467,6 +468,7 @@ function _doSave() {
     const outpostCost = parseFloat((document.getElementById('outpost-cost')?.value||'').replace(/,/g,'')) || outpostCostDefault;
     localStorage.setItem(STORAGE_KEY, JSON.stringify({
       production, rawLimits, facilityLimits, powerBatteries, depotItems,
+      regionProfiles: regionStash,
       priceProfile: priceProfileId,
       priceOverrides: Object.fromEntries(priceProfiles.map(p => [p.id, priceOverrides(p.id)])),
       autoSolve, prioritizeUnsellable: prioritizeUnsellableOn(), outpostCost,
@@ -643,7 +645,11 @@ function encodeStateToUrl() {
     if (production.length) {
       parts.push('t=' + production.map(p => {
         const defRecipe = recipesByOutput[p.id]?.[0]?.id || '';
-        const safeRate = (p.maxRate && isFinite(p.maxRate)) ? Math.min(p.rate, p.maxRate) : p.rate;
+        // A pin held under its rate by the current limits travels as the rate
+        // it was pinned at (p.want, see holdRateToMax): the limits are in the
+        // link too, so opening it holds the pin down again the same way.
+        const safeRate = p.locked && p.want != null ? p.want
+          : (p.maxRate && isFinite(p.maxRate)) ? Math.min(p.rate, p.maxRate) : p.rate;
         const key = itemIdxById.get(p.id)?.toString(36) ?? p.id;
         let s = key + ':' + _fmtN(safeRate);
         if (p.recipeId && p.recipeId !== defRecipe) s += ':' + p.recipeId;
@@ -734,24 +740,69 @@ function _decodeProductionParam(t, pv) {
   return migrateRecipePins(decoded, pv);
 }
 
+// A hash's key=value pairs.
+function _hashParams(hash) {
+  const map = {};
+  decodeURIComponent(String(hash || '').replace(/^#/, '')).split('&').forEach(part => {
+    const eq = part.indexOf('=');
+    if (eq >= 0) map[part.slice(0, eq)] = part.slice(eq + 1);
+  });
+  return map;
+}
+// A token that is either a full item/facility ID or a base36 index.
+function _resolveItemId(tok) {
+  return tok.includes('_') ? tok : (itemsDB[parseInt(tok, 36)]?.id ?? tok);
+}
+function _resolveFacId(tok) {
+  return tok.includes('_') ? tok : (gameFacilities[parseInt(tok, 36)]?.id ?? tok);
+}
+
+// The side-pane panels a hash describes (see REGION PROFILES for the set),
+// read without touching the live state. A key the hash leaves out comes back
+// undefined where a link is silent about it (production, raw limits, facility
+// limits, batteries, prioritise-unsellable) and at its off value where a link
+// without it means off (depot, Meta transfer, Rebuilding phase).
+function _decodePanels(map) {
+  const panels = {};
+  if (map.t) panels.production = _decodeProductionParam(map.t, map.pv);
+  if (map.rl) {
+    panels.rawLimits = migrateRawLimits(map.rl.split(',').filter(Boolean).map(seg => {
+      const [tok, cap] = seg.split(':');
+      return { matId: _resolveItemId(tok), cap: parseFloat(cap) || 0 };
+    }).filter(r => r.matId), map.ru);
+  }
+  if (map.fl) {
+    panels.facilityLimits = map.fl.split(',').filter(Boolean).map(seg => {
+      const parts = seg.split(':');
+      const gfid = _resolveFacId(parts[0]), cap = parts[1], flag = parts[2];
+      const ft = facilityTypeById[gfid];
+      const parsedCap = parseFloat(cap);
+      return { id: uid(), gameFacilityId: gfid, name: ft?.name || gfid, cap: isNaN(parsedCap) ? 1 : parsedCap, integerOnly: flag === 'i' };
+    }).filter(f => f.gameFacilityId);
+  }
+  panels.depotItems = normalizeDepot((map.dp || '').split(',').filter(Boolean).map(seg => {
+    const [tok, rate, stock] = seg.split(':');
+    return { matId: _resolveItemId(tok), ratePerMin: parseFloat(rate) || 0,
+             stock: stock === undefined ? null : parseFloat(stock) };
+  }));
+  if (map.b) {
+    panels.powerBatteries = map.b.split(',').filter(Boolean).map(seg => {
+      const [tok, rate] = seg.split(':');
+      return { matId: _resolveItemId(tok), rate: parseFloat(rate) || 0 };
+    }).filter(b => b.matId);
+  }
+  if (map.pu !== undefined) panels.prioritizeUnsellable = map.pu === '1';
+  panels.autoMetaTransfer = map.mt === '1';
+  panels.rebuildPhase = rebuildPhaseByNo(map.rp)?.phase ?? null;
+  return panels;
+}
+
 function decodeStateFromUrl(hash = location.hash) {
   try {
     if (!hash || hash.length <= 1) return false;
-    const map = {};
-    decodeURIComponent(hash.slice(1)).split('&').forEach(part => {
-      const eq = part.indexOf('=');
-      if (eq >= 0) map[part.slice(0, eq)] = part.slice(eq + 1);
-    });
+    const map = _hashParams(hash);
     // Require at least one recognised side-pane key (also rejects old #s= base64 URLs)
     if (!map.t && !map.rl && !map.fl && !map.b && !map.dr && !map.dp && !map.pp && !map.pr && map.as === undefined && map.mt === undefined && map.c === undefined && !map.oc && map.fe === undefined) return false;
-
-    // Resolve a token that is either a full item/facility ID or a base36 index
-    function resolveItemId(tok) {
-      return tok.includes('_') ? tok : (itemsDB[parseInt(tok, 36)]?.id ?? tok);
-    }
-    function resolveFacId(tok) {
-      return tok.includes('_') ? tok : (gameFacilities[parseInt(tok, 36)]?.id ?? tok);
-    }
 
     // A link without `dr` describes an all-recipes-enabled build, so this has to
     // clear any filter already in effect rather than leave it standing. An index
@@ -759,39 +810,15 @@ function decodeStateFromUrl(hash = location.hash) {
     setDisabledRecipes(
       _drBitmapDecode(map.dr || '').map(i => recipesDB[i]?.id).filter(Boolean));
 
-    if (map.t) production = _decodeProductionParam(map.t, map.pv);
-
-    if (map.rl) {
-      const decodedRawLimits = map.rl.split(',').filter(Boolean).map(seg => {
-        const [tok, cap] = seg.split(':');
-        return { matId: resolveItemId(tok), cap: parseFloat(cap) || 0 };
-      }).filter(r => r.matId);
-      rawLimits = migrateRawLimits(decodedRawLimits, map.ru);
-    }
-
-    if (map.fl) {
-      facilityLimits = map.fl.split(',').filter(Boolean).map(seg => {
-        const parts = seg.split(':');
-        const gfid = resolveFacId(parts[0]), cap = parts[1], flag = parts[2];
-        const ft = facilityTypeById[gfid];
-        const parsedCap = parseFloat(cap);
-        return { id: uid(), gameFacilityId: gfid, name: ft?.name || gfid, cap: isNaN(parsedCap) ? 1 : parsedCap, integerOnly: flag === 'i' };
-      }).filter(f => f.gameFacilityId);
-    }
-
-    // A link without `dp` describes an empty depot, so this always applies.
-    depotItems = normalizeDepot((map.dp || '').split(',').filter(Boolean).map(seg => {
-      const [tok, rate, stock] = seg.split(':');
-      return { matId: resolveItemId(tok), ratePerMin: parseFloat(rate) || 0,
-               stock: stock === undefined ? null : parseFloat(stock) };
-    }));
-
-    if (map.b) {
-      powerBatteries = map.b.split(',').filter(Boolean).map(seg => {
-        const [tok, rate] = seg.split(':');
-        return { matId: resolveItemId(tok), rate: parseFloat(rate) || 0 };
-      }).filter(b => b.matId);
-    }
+    // The panels: what the link says replaces what is there; what it is
+    // silent about stays. A link without `dp` describes an empty depot, and
+    // one without mt or rp has those off, so those always apply.
+    const panels = _decodePanels(map);
+    if (panels.production) production = panels.production;
+    if (panels.rawLimits) rawLimits = panels.rawLimits;
+    if (panels.facilityLimits) facilityLimits = panels.facilityLimits;
+    depotItems = panels.depotItems;
+    if (panels.powerBatteries) powerBatteries = panels.powerBatteries;
 
     // Links from before price profiles carry neither key and say nothing about
     // prices, so the saved ones stay in effect for them.
@@ -799,7 +826,7 @@ function decodeStateFromUrl(hash = location.hash) {
       const overrides = {};
       (map.pr || '').split(',').filter(Boolean).forEach(seg => {
         const [tok, v] = seg.split(':');
-        const id = resolveItemId(tok);
+        const id = _resolveItemId(tok);
         if (!itemById[id]) return;
         if (v === '-') overrides[id] = null;
         else if (Number.isFinite(parseFloat(v))) overrides[id] = parseFloat(v);
@@ -811,14 +838,14 @@ function decodeStateFromUrl(hash = location.hash) {
       const tog = document.getElementById('auto-solve-toggle');
       if (tog) tog.checked = map.as !== '0';
     }
-    if (map.pu !== undefined) {
+    if (panels.prioritizeUnsellable !== undefined) {
       const tog = document.getElementById('prioritize-unsellable-toggle');
-      if (tog) tog.checked = map.pu === '1';
+      if (tog) tog.checked = panels.prioritizeUnsellable;
     }
-    autoMetaTransfer = map.mt === '1';
+    autoMetaTransfer = panels.autoMetaTransfer;
     roundUpFacilities = map.c === '1';
     // Like mt and c: a link without rp has no Rebuilding phase switched on.
-    rebuildPhase = rebuildPhaseByNo(map.rp)?.phase ?? null;
+    rebuildPhase = panels.rebuildPhase;
     _phaseDisplaced = {};
     xiraniteAsRaw = map.xr === '1';
     syncXiraniteAsRaw();
@@ -846,6 +873,8 @@ const APP_VERSION  = window.RECIPES_DB?.gameVersion || '1.7';
    readable hash string ("config"), the same format as a shared link (parsed by
    decodeStateFromUrl). To change the default: build a config in the app, copy
    its URL, and paste the hash into initialization.json — no code change needed.
+   "regions" holds the starting side pane of each region other than the one
+   "config" is on, in the same format (see REGION PROFILES).
 
    Because APP_VERSION follows the game version, regenerating the assets from a
    newer game's dump re-applies this default to every returning user (replacing
@@ -885,6 +914,99 @@ function _applyStateSnapshot(s) {
   if (ceilTog) ceilTog.checked = roundUpFacilities;
 }
 
+/* ═══════════════════════════════════════════════
+   REGION PROFILES
+   Each region has a side pane of its own: production targets (with the
+   Rebuilding phase and the Prioritise Unsellable and Auto Meta Transfer
+   switches that sit in that panel), raw resource limits, depot, facility
+   limits and power consumption. Switching region (setRegion) puts the one
+   being left away in regionStash and brings the other's back, so nothing set
+   up for one region is touched by working on the other. Prices were already
+   per region (see PRICES). Everything else — auto-solve, the Advanced
+   Settings, the outpost bill, the recipe switches — is shared.
+
+   The live state is always the active region's, and is what a link carries.
+   regionStash holds the regions that are not active, and is saved with the
+   rest in localStorage. A region with nothing stashed starts from its default
+   in initialization.json: "config" for the region that names, "regions" for
+   the others (the same hash format, panel keys only).
+═══════════════════════════════════════════════ */
+let regionStash = {};   // { regionId: panels } for every region but the active one
+
+function emptyRegionPanels() {
+  return { production: [], rawLimits: [], facilityLimits: [], powerBatteries: [], depotItems: [],
+           rebuildPhase: null, autoMetaTransfer: false, prioritizeUnsellable: false };
+}
+function captureRegionPanels() {
+  return { production, rawLimits, facilityLimits, powerBatteries, depotItems,
+           rebuildPhase, autoMetaTransfer, prioritizeUnsellable: !!prioritizeUnsellableOn() };
+}
+// Make `panels` the live side pane. The caller re-renders and re-solves.
+function applyRegionPanels(panels) {
+  const p = { ...emptyRegionPanels(), ...panels };
+  production = p.production;
+  rawLimits = p.rawLimits;
+  facilityLimits = p.facilityLimits;
+  powerBatteries = p.powerBatteries;
+  depotItems = normalizeDepot(p.depotItems);
+  rebuildPhase = rebuildPhaseByNo(p.rebuildPhase)?.phase ?? null;
+  _phaseDisplaced = {};
+  autoMetaTransfer = !!p.autoMetaTransfer;
+  const puTog = document.getElementById('prioritize-unsellable-toggle');
+  if (puTog) puTog.checked = !!p.prioritizeUnsellable;
+  tempPinnedId = null;
+  if (typeof _lastMetastorageItem !== 'undefined') _lastMetastorageItem = null;
+}
+
+// initialization.json, fetched once.
+let _initConfig = null;
+function loadInitConfig() {
+  return _initConfig ||= fetch('initialization.json?v=' + (window.APP_BUILD || ''))
+    .then(r => (r.ok ? r.json() : null)).catch(() => null);
+}
+// The hash a region starts from, or '' if initialization.json has none for it.
+async function regionDefaultHash(id) {
+  const data = await loadInitConfig();
+  const own = _hashParams(data?.config || '').pp || defaultPriceProfileId();
+  return (own === id ? data?.config : data?.regions?.[id]) || '';
+}
+// A region's starting side pane: its default, or failing that just its raw
+// limits.
+async function regionDefaultPanels(id) {
+  const hash = await regionDefaultHash(id);
+  if (hash) return { ...emptyRegionPanels(), ..._decodePanels(_hashParams(hash)) };
+  const region = regionProfile(id);
+  return { ...emptyRegionPanels(), rawLimits: region ? regionRawLimits(region) : [] };
+}
+
+// The stash is read back on every load path, like the saved prices below: a
+// refresh arrives through a link, and a link only describes the active
+// region. The saved state's own panels belong to the region it was saved on;
+// initPriceProfiles drops whichever entry turns out to be the active region,
+// since the live state (from the link, or from this same save) is that one.
+function _readSavedRegions() {
+  regionStash = {};
+  try {
+    const s = JSON.parse(localStorage.getItem(STORAGE_KEY));
+    if (!s) return;
+    const fix = p => ({
+      ...emptyRegionPanels(),
+      production: migrateRecipePins(p.production, s.recipePinSchemaVersion),
+      rawLimits: migrateRawLimits(p.rawLimits, s.rawLimitSchemaVersion),
+      facilityLimits: Array.isArray(p.facilityLimits) ? p.facilityLimits : [],
+      powerBatteries: Array.isArray(p.powerBatteries) ? p.powerBatteries : [],
+      depotItems: normalizeDepot(p.depotItems),
+      rebuildPhase: p.rebuildPhase ?? null,
+      autoMetaTransfer: !!p.autoMetaTransfer,
+      prioritizeUnsellable: !!p.prioritizeUnsellable,
+    });
+    Object.entries(s.regionProfiles || {}).forEach(([id, p]) => {
+      if (p && typeof p === 'object') regionStash[id] = fix(p);
+    });
+    if (s.priceProfile && Array.isArray(s.production)) regionStash[s.priceProfile] = fix(s);
+  } catch (e) { regionStash = {}; }
+}
+
 // Saved prices apply on every load path, not just the localStorage one: every
 // save also writes the URL hash, so a refresh always arrives through a link, and
 // a link only describes the profile it was made on (the default config none).
@@ -914,10 +1036,13 @@ function initPriceProfiles() {
   }
   selectPriceProfile(active);
   _pendingSavedPrices = _pendingLinkPrices = null;
+  // The live side pane is this region's; only the others stay stashed.
+  delete regionStash[priceProfileId];
 }
 
 async function loadState() {
   _readSavedPrices();
+  _readSavedRegions();
   if (decodeStateFromUrl()) return; // URL hash takes priority over localStorage
 
   // Version-gated default: any user whose stored version differs from the
@@ -927,9 +1052,9 @@ async function loadState() {
   if (localStorage.getItem(VERSION_KEY) !== APP_VERSION) {
     localStorage.setItem(VERSION_KEY, APP_VERSION);
     localStorage.setItem(VISITED_KEY, '1');
+    regionStash = {};   // every region starts over from this version's defaults
     try {
-      const r = await fetch('initialization.json');
-      const data = r.ok ? await r.json() : null;
+      const data = await loadInitConfig();
       if (data?.config) decodeStateFromUrl(data.config);
     } catch (e) {}
     return;
@@ -1091,7 +1216,20 @@ function invalidateChainCache() { invalidateMaxCache(); }
 /* ═══════════════════════════════════════════════
    PANEL COLLAPSE / TABS / SIDE PANE
 ═══════════════════════════════════════════════ */
-function togglePanel(id) { document.getElementById(id).classList.toggle('collapsed'); }
+// Fold or open a side-pane panel, and remember it: the markup's own state
+// (Production open, the rest folded) is only where a first visit starts.
+// index.html puts the remembered ones back on load.
+const SIDE_PANELS_KEY = 'epc_side_panels';
+function togglePanel(id) {
+  const panel = document.getElementById(id);
+  if (!panel) return;
+  const collapsed = panel.classList.toggle('collapsed');
+  try {
+    const saved = JSON.parse(localStorage.getItem(SIDE_PANELS_KEY)) || {};
+    saved[id] = collapsed;
+    localStorage.setItem(SIDE_PANELS_KEY, JSON.stringify(saved));
+  } catch (e) {}
+}
 
 // The workspace ('main') is always on screen. Prices, Recipes and Saved are
 // dialogs over it: switchTab('prices') opens one, switchTab('main') closes it.
@@ -1187,12 +1325,13 @@ function renderRawProfileTag() {
   const profiles = window.RECIPES_DB?.rawLimitProfiles || [];
   tag.hidden = !profiles.length;
   const region = profiles.find(rawLimitsAre);
-  tag.textContent = region ? region.name : 'Custom';
+  // A preset is named with the game version its figures are from: "Wuling 1.7".
+  tag.textContent = region ? [region.name, region.gameVersion].filter(Boolean).join(' ') : 'Custom';
   tag.classList.toggle('custom', !region);
   if (region?.color) tag.style.setProperty('--region', region.color);
   else tag.style.removeProperty('--region');
   tag.title = region
-    ? `The full output of every mineral bed in ${region.name}` + (region.gameVersion ? `, game version ${region.gameVersion}` : '')
+    ? `The full output of every mineral bed in ${region.name}`
     : 'Edited by hand. Pick a region in the top bar to load its limits.';
 }
 
@@ -1695,6 +1834,9 @@ function pickProdMat(id) {
    (initialization.json), replacing the whole list, and with them the phase
    that configuration has on (or none). Limits, batteries and prices are left
    alone by both. */
+// The Exclusion Zone is rebuilt in Wuling: the phase toggles only show there.
+// The row's Default button belongs to every region and stays.
+const REBUILD_PHASE_REGION = 'wuling';
 let rebuildPhase = null;      // phase number that is switched on, or null
 // A target the user already had that a phase took over: { id: { rate, locked } },
 // put back when the phase goes. Only for this visit: a reload forgets it, and
@@ -1730,6 +1872,10 @@ function renderPhaseButtons() {
     }).join('');
   }
   syncRebuildPhase();
+  const here = priceProfileId === REBUILD_PHASE_REGION;
+  wrap.hidden = !here;
+  const label = document.getElementById('phase-label');
+  if (label) label.hidden = !here;
   wrap.querySelectorAll('.phase-btn').forEach(btn => {
     const on = Number(btn.dataset.phase) === rebuildPhase;
     btn.classList.toggle('active', on);
@@ -1772,7 +1918,7 @@ function toggleRebuildPhase(no) {
     delete _phaseDisplaced[id];
     const i = production.findIndex(p => p.id === id);
     if (i < 0) return;
-    if (was) Object.assign(production[i], was, { optimized: false });
+    if (was) { Object.assign(production[i], was, { optimized: false }); delete production[i].want; }
     else {
       production.splice(i, 1);
       if (tempPinnedId === id) tempPinnedId = null;
@@ -1784,8 +1930,9 @@ function toggleRebuildPhase(no) {
     if (!itemById[id]) return;
     const p = prodEntry(id);
     if (!p) { production.push({ id, recipeId: '', rate, locked: true, optimized: false }); return; }
-    if (!(prev && id in prev.perMinute)) _phaseDisplaced[id] = { rate: p.rate, locked: p.locked };
+    if (!(prev && id in prev.perMinute)) _phaseDisplaced[id] = { rate: p.want ?? p.rate, locked: p.locked };
     Object.assign(p, { rate, locked: true, optimized: false });
+    delete p.want;
     if (tempPinnedId === id) tempPinnedId = null;
   });
   rebuildPhase = next ? next.phase : null;
@@ -1794,12 +1941,10 @@ function toggleRebuildPhase(no) {
 
 async function loadDefaultProduction() {
   try {
-    const r = await fetch('initialization.json');
-    const config = r.ok ? (await r.json())?.config : null;
-    const params = new URLSearchParams(String(config || '').replace(/^#/, ''));
-    const t = config && params.get('t');
-    if (t == null) return;
-    _replaceProduction(_decodeProductionParam(t, params.get('pv')), params.get('rp'));
+    // The active region's own default (see REGION PROFILES).
+    const map = _hashParams(await regionDefaultHash(priceProfileId));
+    if (map.t == null) return;
+    _replaceProduction(_decodeProductionParam(map.t, map.pv), map.rp);
   } catch (e) {
     logS('Could not load the default configuration', 'err');
   }
@@ -1841,6 +1986,7 @@ function removeFromProduction(id) {
 function toggleProdLock(id) {
   const p = prodEntry(id);
   if (!p) return;
+  delete p.want;   // pinning or unpinning by hand settles on the rate shown
   if (tempPinnedId === id) {
     // Temp-pinned → promote to permanent lock (don't unpin)
     tempPinnedId = null;
@@ -1965,8 +2111,11 @@ function renderProducts() {
     if (p.maxRate === undefined) recomputeMax(p);
     const it = itemById[p.id];
     if (!it) return;
-    const mx = p.maxRate || 1e6;
+    const mx = p.maxRate ?? 1e6;   // a ceiling of 0 is a real one: nothing can be made
     const isTemp = tempPinnedId === p.id;
+    // A pin the current limits cannot meet: the box keeps the rate it was
+    // pinned at, marked, beside the ceiling it is held to (holdRateToMax).
+    const unmet = p.locked && p.want != null && p.want > p.rate + 1e-9;
     const btnClass = p.locked ? 'lock-on' : isTemp ? 'pin-temp' : '';
     const iconName = (p.locked || isTemp) ? 'pin' : 'pin-off';
     const title = p.locked ? 'Unpin (free for solver)' : isTemp ? 'Make permanent pin' : 'Pin (fix for solver)';
@@ -1983,7 +2132,8 @@ function renderProducts() {
         </div>
         <div class="prod-item-bottom">
           <input class="prod-slider ${p.locked||isTemp?'locked':''}" type="range" min="0" max="${Math.min(mx,1e6).toFixed(3)}" step="any" value="${Math.min(p.rate,Math.min(mx,1e6)).toFixed(3)}">
-          <input class="prod-rate-display" type="number" min="0" max="${Math.min(mx,1e6).toFixed(3)}" value="${p.rate.toFixed(3)}">
+          <input class="prod-rate-display${unmet ? ' unmet' : ''}" type="number" min="0" max="${Math.min(mx,1e6).toFixed(3)}" value="${(unmet ? p.want : p.rate).toFixed(3)}"${unmet
+            ? ` title="Pinned at ${_fmtRate(p.want)}/min, but the current limits only allow ${_fmtRate(p.rate)}/min. The plan uses ${_fmtRate(p.rate)}; the pin comes back when the limits allow it."` : ''}>
           <span class="prod-max-label">/ ${mx < 1e5 ? mx.toFixed(1) : '∞'}</span>
         </div>
       </div>
@@ -2023,6 +2173,7 @@ function renderProducts() {
       // temporary pin; give it the same ownership semantics as mouse dragging.
       if (!pe.locked) tempPinnedId = pid;
       pe.rate = +slider.value; pe.optimized = false;
+      delete pe.want; display.classList.remove('unmet'); display.removeAttribute('title');
       display.value = pe.rate.toFixed(3);
       setSliderFill(slider);
       if (autoSolveOn()) _lastInputT = performance.now();
@@ -2047,9 +2198,10 @@ function renderProducts() {
     display.addEventListener('change', () => {
       _lastChangedProdId = pid;
       const pe = prodEntry(pid);
-      const mx2 = pe.maxRate || 1e6;
+      const mx2 = pe.maxRate ?? 1e6;
       pe.rate = Math.min(Math.min(mx2, 1e6), Math.max(0, +display.value));
       pe.optimized = false;
+      delete pe.want; display.classList.remove('unmet'); display.removeAttribute('title');
       display.value = pe.rate.toFixed(3);
       slider.value = pe.rate.toFixed(3);
       if (autoSolveOn()) runSolver(); else runSolver(false, true);
@@ -2182,35 +2334,47 @@ function renderPriceProfileBar() {
   if (reset) reset.disabled = !Object.keys(priceOverrides(priceProfileId)).length;
 }
 
-// Puts the workspace on a region: its prices and its raw limits (see REGION).
-// Picking the region already on still reloads its raw limits if they have
-// been edited, which is how Custom limits get back to a preset. The toast
-// says what moved, since one click changes two panels: in the Prices dialog
-// the prices are the obvious part, so it only mentions the limits.
-function setRegion(id, from) {
+// Puts the workspace on a region: its prices and its own side pane (see
+// REGION PROFILES). The one being left is stashed as it stands, and comes
+// back just so when the user returns to it. The toast says what moved, since
+// one click changes the whole pane; in the Prices dialog the prices are the
+// obvious part, so it mentions the rest.
+// Picking the region already on reloads its raw limits if they have been
+// edited, which is how Custom limits get back to the preset.
+let _regionSwitching = false;
+async function setRegion(id, from) {
   const region = regionProfile(id);
-  const pricesMove = id !== priceProfileId && priceProfiles.some(p => p.id === id);
-  const limitsMove = !!region && !rawLimitsAre(region);
-  if (!pricesMove && !limitsMove) return;
   // Read now: every re-render below replaces the pill that was clicked.
   const host = from?.closest?.('.region-toggle');
   const inDialog = !!host?.closest('#page-prices');
-  if (pricesMove) selectPriceProfile(id);
-  if (limitsMove) {
+  const name = `<b>${_esc(region?.name || priceProfiles.find(p => p.id === id)?.name || id)}</b>`;
+  const refocus = () => host?.querySelector('.region-pill.active')?.focus({ preventScroll: true });   // keep the keyboard's place
+  if (id === priceProfileId) {
+    if (!region || rawLimitsAre(region)) return;
     rawLimits = regionRawLimits(region);
     invalidateChainCache();
     renderResources(); recomputeMaxForRaw(); renderProducts();
+    showToast(`Raw resource limits reset to ${name}`, region.color);
+    setPrice();
+    refocus();
+    return;
   }
-  const pricesOpen = !!document.getElementById('page-prices')?.classList.contains('open');
-  if (pricesOpen) renderPricesTab();
-  const name = `<b>${_esc(region?.name || priceProfiles.find(p => p.id === id)?.name || id)}</b>`;
-  const said = !pricesMove ? `Raw resource limits reset to ${name}`
-    : !limitsMove ? (inDialog ? '' : `Prices set to ${name}`)
-    : inDialog ? `Raw resource limits also set to ${name}`
-    : `Prices and raw resource limits set to ${name}`;
-  if (said) showToast(said, region?.color);
-  setPrice();
-  host?.querySelector('.region-pill.active')?.focus({ preventScroll: true });   // keep the keyboard's place
+  if (_regionSwitching || !priceProfiles.some(p => p.id === id)) return;
+  _regionSwitching = true;
+  try {
+    const next = regionStash[id] || await regionDefaultPanels(id);
+    regionStash[priceProfileId] = captureRegionPanels();
+    delete regionStash[id];
+    selectPriceProfile(id);
+    applyRegionPanels(next);
+    if (document.getElementById('page-prices')?.classList.contains('open')) renderPricesTab();
+    showToast(inDialog ? `Production and limits also switched to ${name}`
+      : `Now on ${name}: its own production, limits and prices`, region?.color);
+    _productionChanged();
+    refocus();
+  } finally {
+    _regionSwitching = false;
+  }
 }
 function resetPriceProfile() {
   const name = priceProfiles.find(p => p.id === priceProfileId)?.name || priceProfileId;

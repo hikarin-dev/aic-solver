@@ -17,7 +17,42 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <!-- crossorigin: the summary's copy-as-image reads this sheet's rules to embed the font. -->
 <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet" crossorigin="anonymous">
-<link rel="stylesheet" href="endfield_calculator.css">
+<script>
+  // The build: an internal revision of the app, separate from the game version
+  // the footer shows. Raise it to give everyone a clean start on a release
+  // that changes what is stored or how the app opens: a browser last here on
+  // another build has everything the app keeps wiped before any of it is
+  // read, and so loads as a first visit, on the current defaults. Saved
+  // productions are the one thing kept.
+  //
+  // Everything the app stores is in localStorage under an "epc_" key; it uses
+  // no IndexedDB, cache storage or service worker. Only those keys are
+  // touched: the storage is shared with whatever else is served from this
+  // origin. The link a returning browser arrives on is dropped too, since the
+  // app rewrites the address with the current build on every change, and an
+  // old address would otherwise bring the old setup straight back.
+  //
+  // The same number is the ?v= on the app's own files, here and where the
+  // scripts fetch (window.APP_BUILD), so a new build is never run against
+  // files cached from the last. Change every one together.
+  var APP_BUILD = '1.7.1';
+  (function () {
+    try {
+      var MARK = 'epc_build', KEEP = { epc_snapshots_v1: true };
+      if (localStorage.getItem(MARK) === APP_BUILD) return;
+      var stale = [];
+      for (var i = 0; i < localStorage.length; i++) {
+        var key = localStorage.key(i);
+        if (key && key.indexOf('epc_') === 0 && !KEEP[key]) stale.push(key);
+      }
+      var returning = stale.length > 0 || localStorage.getItem('epc_snapshots_v1') !== null;
+      stale.forEach(function (key) { localStorage.removeItem(key); });
+      localStorage.setItem(MARK, APP_BUILD);
+      if (returning && location.hash) history.replaceState(null, '', location.pathname + location.search);
+    } catch (e) {}
+  })();
+</script>
+<link rel="stylesheet" href="endfield_calculator.css?v=1.7.1">
 <script>
   // First paint in the region colour last shown here, before any data loads
   // (see syncRegionAccent). A first visit keeps the stylesheet's default, Wuling.
@@ -105,7 +140,7 @@
             </span>
           </div>
           <div class="prod-options-row phase-row" id="phase-row">
-            <span class="prod-option-label">Rebuilding Phase:</span>
+            <span class="prod-option-label" id="phase-label">Rebuilding Phase:</span>
             <span class="phase-btns" id="phase-btns"></span>
             <button type="button" class="phase-btn phase-default" onclick="loadDefaultProduction()"
               title="Restore the production targets from the default configuration">Default</button>
@@ -121,7 +156,7 @@
       </div>
 
       <!-- RAW RESOURCE LIMITS -->
-      <div class="panel" id="panel-res">
+      <div class="panel collapsed" id="panel-res">
         <div class="panel-head" onclick="togglePanel('panel-res')">
           <span class="panel-title">Raw Resource Limits</span>
           <span class="raw-profile-tag" id="raw-profile-tag" hidden></span>
@@ -140,7 +175,7 @@
       </div>
 
       <!-- DEPOT -->
-      <div class="panel" id="panel-depot">
+      <div class="panel collapsed" id="panel-depot">
         <div class="panel-head" onclick="togglePanel('panel-depot')">
           <span class="panel-title">Depot</span>
           <span class="pill" id="depot-pill">0</span>
@@ -163,7 +198,7 @@
       </div>
 
       <!-- FACILITY LIMITS -->
-      <div class="panel" id="panel-fac">
+      <div class="panel collapsed" id="panel-fac">
         <div class="panel-head" onclick="togglePanel('panel-fac')">
           <span class="panel-title purple">Facility Limits</span>
           <span class="pill purple" id="fac-pill">0</span>
@@ -181,7 +216,7 @@
       </div>
 
       <!-- POWER CONSUMPTION -->
-      <div class="panel" id="panel-opt">
+      <div class="panel collapsed" id="panel-opt">
         <div class="panel-head" onclick="togglePanel('panel-opt')">
           <span class="panel-title">Power Consumption</span>
           <button class="collapse-btn" title="Collapse"><span class="chevron">▼</span></button>
@@ -200,7 +235,7 @@
       </div>
 
       <!-- ADVANCED SETTINGS — modelling choices most plans never need to touch. -->
-      <div class="panel" id="panel-adv">
+      <div class="panel collapsed" id="panel-adv">
         <div class="panel-head" onclick="togglePanel('panel-adv')">
           <span class="panel-title">Advanced Settings</span>
           <button class="collapse-btn" title="Collapse"><span class="chevron">▼</span></button>
@@ -249,6 +284,18 @@
       <div id="solver-log"></div>
 
     </aside>
+    <!-- The panels above start as marked up: Production open, the rest
+         folded. Any the user has opened or folded since are put back here,
+         before the pane is first painted (togglePanel saves them). -->
+    <script>
+      try {
+        var sidePanels = JSON.parse(localStorage.getItem('epc_side_panels')) || {};
+        Object.keys(sidePanels).forEach(function (id) {
+          var panel = document.getElementById(id);
+          if (panel && panel.classList.contains('panel')) panel.classList.toggle('collapsed', !!sidePanels[id]);
+        });
+      } catch (e) {}
+    </script>
 
     <!-- MAIN AREA: one tab bar, one always-visible stats bar, then the active
          tab (Summary, or one of the usage views) filling everything left. -->
@@ -408,14 +455,15 @@
 
 </div><!-- /app -->
 
-<script src="assets/solver_config.js"></script>
-<script src="solver_pipeline.js"></script>
-<script src="usage_views.js"></script>
+<script src="assets/solver_config.js?v=1.7.1"></script>
+<script src="solver_pipeline.js?v=1.7.1"></script>
+<script src="usage_views.js?v=1.7.1"></script>
 <script>
 (async function () {
+  const v = '?v=' + APP_BUILD;
   const [items, recipes] = await Promise.all([
-    fetch('assets/items.json').then(r => r.json()),
-    fetch('assets/recipes.json').then(r => r.json()),
+    fetch('assets/items.json' + v).then(r => r.json()),
+    fetch('assets/recipes.json' + v).then(r => r.json()),
   ]);
   const bl = new Set(window.SOLVER_CONFIG?.blacklist || []);
   const recipeData = typeof installGasSustainData === 'function'
@@ -431,7 +479,7 @@
 
   await new Promise(function (resolve, reject) {
     var s = document.createElement('script');
-    s.src = 'endfield_calculator.js'; s.onload = resolve; s.onerror = reject;
+    s.src = 'endfield_calculator.js' + v; s.onload = resolve; s.onerror = reject;
     document.head.appendChild(s);
   });
   lucide.createIcons();

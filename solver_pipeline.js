@@ -254,7 +254,7 @@ let _lastLPWorkerStats = { compileMs: 0, solveMs: 0, roundTripMs: 0, lpBytes: 0 
 function _getLPWorker() {
   if (_lpWorker || _lpWorkerDisabled || typeof Worker === 'undefined') return _lpWorker;
   try {
-    _lpWorker = new Worker('solver_worker.js');
+    _lpWorker = new Worker('solver_worker.js?v=' + (window.APP_BUILD || ''));
     _lpWorker.onmessage = event => {
       const { id, solution, error, compileMs, solveMs, lpBytes } = event.data || {};
       const pending = _lpWorkerPending.get(id);
@@ -931,6 +931,27 @@ function _approximateItemMax(p) {
 
 function recomputeMax(p) { p.maxRate = _approximateItemMax(p); }
 
+// Hold a production row's rate to its ceiling (p.maxRate), without losing a
+// pin. A row the solver is free to set is simply cut down. A pinned row keeps
+// what it was pinned at in p.want while the ceiling is below it — a region
+// with none of the raw materials a phase needs, a facility limit turned down
+// — runs at the ceiling meanwhile, and goes back up to p.want as soon as the
+// ceiling allows. So switching limits back and forth leaves pins as they
+// were. p.rate is always the rate the plan can use; p.want only records an
+// intent, and any edit of the row drops it.
+function holdRateToMax(p) {
+  const max = p.maxRate;
+  if (!(typeof max === 'number' && isFinite(max) && max >= 0)) return;
+  const want = p.locked && p.want != null ? p.want : p.rate;
+  if (want > max + 1e-9) {
+    if (p.locked) p.want = want;
+    p.rate = max;
+  } else {
+    p.rate = want;
+    delete p.want;
+  }
+}
+
 // Invalidate exact bounds and publish cheap estimates for the controls. The
 // next runSolver pass replaces them with solveItemMaxAsync results.
 function recomputeAllMax() {
@@ -946,7 +967,7 @@ function recomputeMaxForFacility(typeId) {
     // Give controls an immediate safe estimate. The exact helper LP runs in
     // the worker at the start of runSolver and replaces this value.
     p.maxRate = _approximateItemMax(p);
-    if (p.rate > p.maxRate) p.rate = p.maxRate;
+    holdRateToMax(p);
   });
 }
 
@@ -956,7 +977,7 @@ function recomputeMaxForRaw() {
   invalidateMaxCache();
   production.forEach(p => {
     if (p.maxRate === undefined) p.maxRate = _approximateItemMax(p);
-    if (p.rate > p.maxRate) p.rate = p.maxRate;
+    holdRateToMax(p);
   });
 }
 
@@ -2901,8 +2922,10 @@ async function runSolver(inPlace = false, pinAll = false) {
       const max = _singleMaxMap[p.id];
       if (!(typeof max === 'number' && isFinite(max) && max >= 0)) return;
       p.maxRate = max;
-      if (p.rate > max) p.rate = max;
-      if (pinnedRates.has(p.id)) pinnedRates.set(p.id, Math.min(pinnedRates.get(p.id), max));
+      // The exact ceiling: cut the row to it, or let a pin back up to what it
+      // was set to, and solve with whichever rate that leaves.
+      holdRateToMax(p);
+      if (pinnedRates.has(p.id)) pinnedRates.set(p.id, Math.min(Math.max(0, p.rate || 0), max));
     });
     _singleMaxDirty = false;
   }
