@@ -194,16 +194,107 @@ function buildUsageModel(plan) {
   });
   sinks.forEach((s, i) => { s.color = SINK_FIXED_COLORS[s.id] || SINK_COLORS[i % SINK_COLORS.length]; });
 
-  const model = { plan, items, recipes, edges, sinks, disposalRecipes, batteryRate };
+  const model = { plan, items, recipes, edges, sinks, disposalRecipes, batteryRate, mix: null };
   model.sinkById = new Map(sinks.map(s => [s.id, s]));
-  model.attr = new Map(sinks.map(s => [s.id, usageUpstream(model, s.demands, s.recipes)]));
+  const defrag = typeof defragSources !== 'undefined' && defragSources ? usageDefrag(model) : null;
+  model.mix = defrag ? defrag.mix : null;
+  model.attr = new Map(sinks.map((s, i) => [s.id, defrag ? defrag.attr[i] : usageUpstream(model, s.demands, s.recipes)]));
   return model;
+}
+
+/* Defrag ("Defrag sources" in Advanced Settings). By default an item made
+   several ways reaches everything that uses it as the same blend of all its
+   sources: with Xiranite from both the forges and a Transmuting Unit, every
+   product is charged a little of each. Defrag hands each sink its own source
+   where it can, so most draw from one and at most a few are left blended.
+
+   It is bookkeeping only: how much every recipe runs is the solve's and does
+   not move. What changes is which sink each unit is counted against, which is
+   what Tree, Graph colours and Cost read.
+
+   Per item with several sources, the sinks' demands are fitted into the
+   sources' outputs largest demand first: into the smallest source that still
+   holds it whole, or failing that the largest remaining one, spilling the
+   rest on. That leaves at most (sinks + sources - 1) links where the blend
+   has (sinks x sources). A sink's demand on an item depends on how the items
+   downstream of it were sourced, so the fit is repeated until the demands
+   stop moving: one pass per level of such items, more only around a recipe
+   loop. If it does not settle, the plan keeps the plain blend.
+
+   Returns { mix, attr }: mix is sinkId -> itemId -> (source -> share of that
+   sink's demand), a source being a producing recipe or USAGE_FREE (byproducts
+   and imports together); attr is each sink's attribution under that mix, in
+   model.sinks order. Null when nothing is made more than one way. */
+const USAGE_FREE = '@free';
+const USAGE_DEFRAG_PASSES = 8;
+
+function usageDefrag(model) {
+  const multi = [...model.items.values()].filter(n =>
+    !n.leaf && n.gen > 1e-9 && n.producers.length + (n.byGen + n.imported > USAGE_EPS ? 1 : 0) > 1);
+  if (!multi.length) return null;
+  const mix = new Map(model.sinks.map(s => [s.id, new Map()]));
+  let before = null;
+  for (let pass = 0; pass < USAGE_DEFRAG_PASSES; pass++) {
+    const attr = model.sinks.map(s => usageUpstream(model, s.demands, s.recipes, mix.get(s.id)));
+    const demand = multi.map(n => attr.map(a => a.total.get(n.id) || 0));
+    if (before && demand.every((row, k) => row.every((v, i) => Math.abs(v - before[k][i]) < 1e-6)))
+      return { mix, attr };
+    multi.forEach((n, k) => usageDefragItem(model, n, demand[k], mix));
+    before = demand;
+  }
+  return null;
+}
+
+// Fit one item's per-sink demands into its sources and record each sink's mix.
+function usageDefragItem(model, n, demand, mix) {
+  const sources = n.producers.map(({ r, rate }) => ({ key: r, left: rate }));
+  if (n.byGen + n.imported > USAGE_EPS) sources.push({ key: USAGE_FREE, left: n.byGen + n.imported });
+  // Demand and supply agree but for rounding; scale so every source is used up.
+  const want = demand.reduce((s, v) => s + v, 0);
+  const have = sources.reduce((s, x) => s + x.left, 0);
+  if (!(want > 1e-9) || !(have > 1e-9)) return;
+  sources.forEach(x => { x.left *= want / have; });
+  const tol = 1e-9 * want;
+  demand.map((v, i) => [v, i]).filter(([v]) => v > tol).sort((a, b) => b[0] - a[0] || a[1] - b[1]).forEach(([need, i]) => {
+    const share = new Map();
+    let rest = need;
+    while (rest > tol) {
+      const open = sources.filter(x => x.left > tol);
+      if (!open.length) break;
+      const fits = open.filter(x => x.left >= rest - tol).sort((a, b) => a.left - b.left)[0];
+      const from = fits || open.sort((a, b) => b.left - a.left)[0];
+      const take = Math.min(rest, from.left);
+      share.set(from.key, (share.get(from.key) || 0) + take / need);
+      from.left -= take;
+      rest -= take;
+    }
+    mix.get(model.sinks[i].id).set(n.id, share);
+  });
+}
+
+// How `q`/min of item n is sourced: the fraction of each producing recipe's
+// activity it takes, and of the item's free supply (byproducts, imports).
+// Inside a sink's branch under defrag that follows the sink's own mix;
+// otherwise every source gives the same fraction.
+function usageSourcesFor(model, n, q, sinkId = null) {
+  const share = sinkId ? model.mix?.get(sinkId)?.get(n.id) : null;
+  if (!share) {
+    const f = q / n.gen;
+    return { parts: n.producers.map(({ r }) => ({ r, frac: f })), freeFrac: f };
+  }
+  const free = n.byGen + n.imported;
+  return {
+    parts: n.producers.map(({ r, rate }) => ({ r, frac: q * (share.get(r) || 0) / rate })).filter(p => p.frac > 1e-12),
+    freeFrac: free > USAGE_EPS ? q * (share.get(USAGE_FREE) || 0) / free : 0,
+  };
 }
 
 // Push `demands` ([itemId, rate]) and whole-recipe fractions back to raw
 // materials. Returns total demand per item and the fraction of each recipe's
-// activity the demand accounts for.
-function usageUpstream(model, demands, recipeFracs = []) {
+// activity the demand accounts for. `mix` (itemId -> source shares, one
+// sink's from usageDefrag) says which sources serve the demand on an item;
+// an item it does not list draws on all of its sources alike.
+function usageUpstream(model, demands, recipeFracs = [], mix = null) {
   const total = new Map();
   const recFrac = new Map();
   const pending = new Map();
@@ -229,6 +320,14 @@ function usageUpstream(model, demands, recipeFracs = []) {
     total.set(id, (total.get(id) || 0) + p);
     const n = model.items.get(id);
     if (!n || n.leaf || !(n.gen > 1e-12)) continue;
+    const share = mix?.get(id);
+    if (share) {
+      n.producers.forEach(({ r, rate }) => {
+        const part = share.get(r);
+        if (part > 0 && rate > 1e-12) pushRecipe(r, p * part / rate);
+      });
+      continue;
+    }
     const f = p / n.gen;
     if (!(f > 1e-12)) continue;
     n.producers.forEach(({ r }) => pushRecipe(r, f));
@@ -246,12 +345,44 @@ function usageSinkShares(model, itemId) {
     .filter(x => x.share > 1e-4);
 }
 
-// Raw materials pulled by `rate` of `itemId`, largest first.
-function usageRawCost(model, itemId, rate) {
-  const { total } = usageUpstream(model, [[itemId, rate]]);
+// Raw materials pulled by `rate` of `itemId`, largest first. Under defrag the
+// answer depends on whose it is: inside a sink's branch (`sinkId`) it follows
+// that sink's sources, and for the item at large each sink's part of it is
+// traced its own way.
+function usageRawCost(model, itemId, rate, sinkId = null) {
+  const total = new Map();
+  const add = (v, mix = null) => usageUpstream(model, [[itemId, v]], [], mix).total
+    .forEach((x, id) => total.set(id, (total.get(id) || 0) + x));
+  const parts = model.mix && !sinkId
+    ? model.sinks.map(s => [s.id, model.attr.get(s.id).total.get(itemId) || 0]).filter(([, v]) => v > 1e-9)
+    : [];
+  const whole = parts.reduce((s, [, v]) => s + v, 0);
+  if (model.mix && sinkId) add(rate, model.mix.get(sinkId));
+  else if (whole > 1e-9) parts.forEach(([sid, v]) => add(rate * v / whole, model.mix.get(sid)));
+  else add(rate);
   return [...total.entries()]
     .filter(([id, v]) => id !== itemId && model.items.get(id)?.raw && v > 1e-6)
     .sort((a, b) => b[1] - a[1]);
+}
+
+// Under defrag, the share of an edge's flow each sink accounts for: the edge
+// from > to runs through the recipes that make `to` from `from`, and a sink
+// owns whatever part of each recipe its attribution does. Null for edges that
+// are not a recipe's intake (byproducts, power), which keep the item's shares.
+function usageEdgeSinkShares(model, e) {
+  if (!model.mix || (e.kind !== 'input' && e.kind !== 'catalyst')) return null;
+  const through = [];
+  model.recipes.forEach(r => {
+    if (r.main !== e.to) return;
+    r.ins.forEach(x => { if (x.itemId === e.from) through.push([r, x.rate]); });
+  });
+  if (!through.length || !(e.rate > 1e-9)) return null;
+  return model.sinks
+    .map(s => {
+      const frac = model.attr.get(s.id).recFrac;
+      return { sink: s, share: Math.min(1, through.reduce((sum, [r, rate]) => sum + rate * (frac.get(r) || 0), 0) / e.rate) };
+    })
+    .filter(x => x.share > 1e-4);
 }
 
 // Facility counts behind a recipe-fraction map plus raw pickups, keyed by facility.
@@ -328,6 +459,8 @@ function uvFacIconHTML(fid, cls = 'uv-ico-s') {
 function uvSinkName(model, sink) { return uvNodeInfo(model, sink.id).name; }
 
 function uvRawCap(itemId) {
+  // Forge Xiranite has no raw limit of its own: the forge count caps it.
+  if (itemId === FORGE_XIRANITE_ID) return forgeXiraniteCap();
   const rl = rawLimits.find(r => r.matId === itemId);
   return rl && rl.cap != null && rl.cap !== '' ? Number(rl.cap) : null;
 }
@@ -467,23 +600,27 @@ function uvTreeChildren(model, node, path) {
     }
     const n = model.items.get(node.id);
     if (!n || n.leaf || node.loop || node.kind !== 'item' || !(n.gen > 1e-12)) return out;
-    const frac = node.q / n.gen;
+    // The branch's own sources: under defrag, the ones its sink was given.
+    const src = usageSourcesFor(model, n, node.q, uvTreeSinkOf(node));
     const acc = new Map();
-    n.producers.forEach(({ r }) => r.ins.forEach(x => {
+    src.parts.forEach(({ r, frac }) => r.ins.forEach(x => {
       const e = acc.get(x.itemId) || { q: 0, catalyst: false };
       e.q += x.rate * frac;
       e.catalyst = e.catalyst || !!x.catalyst;
       acc.set(x.itemId, e);
     }));
     [...acc.entries()].sort((a, b) => b[1].q - a[1].q).forEach(([id, e]) => child(id, { q: e.q, catalyst: e.catalyst }));
-    n.byFrom.forEach(b => out.push({ id: b.from, key: `${node.key}>~${b.from}`, kind: 'byproduct', q: b.rate * frac, of: node.id }));
-    if (n.imported > USAGE_EPS) out.push({ id: PSEUDO_IMPORT, key: `${node.key}>${PSEUDO_IMPORT}`, kind: 'import', q: n.imported * frac });
+    if (src.freeFrac > 1e-12) {
+      n.byFrom.forEach(b => out.push({ id: b.from, key: `${node.key}>~${b.from}`, kind: 'byproduct', q: b.rate * src.freeFrac, of: node.id }));
+      if (n.imported > USAGE_EPS) out.push({ id: PSEUDO_IMPORT, key: `${node.key}>${PSEUDO_IMPORT}`, kind: 'import', q: n.imported * src.freeFrac });
+    }
     return out;
   }
 
   // Raw mode.
   const n = model.items.get(node.id);
   if (!n || node.loop || node.kind !== 'item') return out;
+  if (model.mix) return uvTreeFlowChildren(model, node, n, child, out);
   const denom = n.out || n.supply;
   if (!(denom > 1e-12)) return out;
   const acc = new Map();
@@ -497,6 +634,58 @@ function uvTreeChildren(model, node, path) {
   leaf(SINK_POWER, n.power, 'power-leaf');
   leaf(SINK_SURPLUS, n.surplus, 'surplus-leaf');
   return out;
+}
+
+// The sink a products-mode branch hangs from: its root.
+function uvTreeSinkOf(node) {
+  return _uvTree.mode === 'products' ? String(node.key).split('>')[0] : null;
+}
+
+// Raw mode under defrag. With every sink on its own sources, where a branch's
+// flow goes next depends on whose flow it is, so each node carries its flow
+// split by sink (bySink) and every sink's part follows that sink's own use of
+// the item: the recipes it runs on it, and what it takes of it directly.
+function uvTreeFlowChildren(model, node, n, child, out) {
+  let by = node.bySink;
+  if (!by) {   // a root: the raw material, shared out by how much each sink draws
+    const draws = model.sinks.map(s => [s.id, model.attr.get(s.id).total.get(node.id) || 0]).filter(([, v]) => v > 1e-9);
+    const all = draws.reduce((s, [, v]) => s + v, 0);
+    by = new Map(all > 1e-9 ? draws.map(([sid, v]) => [sid, node.eq * v / all]) : []);
+  }
+  const kids = new Map();
+  const ends = { sell: 0, power: 0, surplus: 0 };
+  by.forEach((amount, sid) => {
+    const sink = model.sinkById.get(sid);
+    const attr = model.attr.get(sid);
+    const drawn = attr.total.get(node.id) || 0;
+    if (!sink || !(drawn > 1e-12) || !(amount > 1e-12)) return;
+    n.consumers.forEach(({ r, rate }) => {
+      const v = amount * rate * (attr.recFrac.get(r) || 0) / drawn;
+      if (!(v > 1e-12)) return;
+      let k = kids.get(r.main);
+      if (!k) kids.set(r.main, k = { eq: 0, bySink: new Map() });
+      k.eq += v;
+      k.bySink.set(sid, (k.bySink.get(sid) || 0) + v);
+    });
+    const direct = sink.demands.reduce((s, [id, v]) => s + (id === node.id ? v : 0), 0);
+    if (direct > 1e-12) ends[sink.kind === 'power' ? 'power' : sink.kind === 'surplus' ? 'surplus' : 'sell'] += amount * direct / drawn;
+  });
+  [...kids.entries()].sort((a, b) => b[1].eq - a[1].eq).forEach(([id, k]) => {
+    if (id === SINK_DISPOSAL) out.push({ id, key: `${node.key}>${id}`, kind: 'disposal-leaf', eq: k.eq, unit: node.unit });
+    else child(id, { eq: k.eq, unit: node.unit, bySink: k.bySink });
+  });
+  const leaf = (id, eq, kind) => { if (eq > USAGE_EPS) out.push({ id, key: `${node.key}>${id}`, kind, eq, unit: node.unit }); };
+  leaf(PSEUDO_SELL, ends.sell, 'sell');
+  leaf(SINK_POWER, ends.power, 'power-leaf');
+  leaf(SINK_SURPLUS, ends.surplus, 'surplus-leaf');
+  return out;
+}
+
+// Facility counts behind a set of usageSourcesFor parts, largest first.
+function uvSourceFacilities(parts) {
+  const m = new Map();
+  parts.forEach(({ r, frac }) => m.set(r.facilityId, (m.get(r.facilityId) || 0) + r.active * frac));
+  return [...m.entries()].sort((a, b) => b[1] - a[1]);
 }
 
 function uvTreeHasKids(model, node) {
@@ -560,7 +749,7 @@ function uvTreeRowHTML(model, { node, depth, hasKids, open, path }) {
     else if (node.kind === 'power') facHtml = uvFacCell([['power_station_1', model.plan.facilityEffective.get('power_station_1') || 0]]);
     else if (node.kind === 'disposal') facHtml = uvFacCell(model.disposalRecipes.map(r => [r.facilityId, r.active]));
     else if (n?.raw) facHtml = uvFacCell(uvRawPickup(n, node.q));
-    else if (n && !n.leaf) facHtml = uvFacCell(uvProducerFacilities(n, node.q / n.gen));
+    else if (n && !n.leaf) facHtml = uvFacCell(uvSourceFacilities(usageSourcesFor(model, n, node.q, uvTreeSinkOf(node)).parts));
     else facHtml = '<span class="uv-muted">—</span>';
     if (depth === 0) { barW = 100; barTip = 'Leaves the plan here'; }
     else if (n && n.out > 1e-9 && node.kind === 'item') {
@@ -569,7 +758,7 @@ function uvTreeRowHTML(model, { node, depth, hasKids, open, path }) {
     }
     // Every row with ingredients: the raw materials this branch draws.
     if (hasKids && node.kind === 'item') {
-      chips = usageRawCost(model, node.id, node.q).slice(0, 5)
+      chips = usageRawCost(model, node.id, node.q, uvTreeSinkOf(node)).slice(0, 5)
         .map(([id, v]) => `<span>${uvIconHTML(model, id, 'uv-ico-s')}<span class="uv-num">${uvRate(v)}</span></span>`).join('');
     }
   } else {
@@ -582,7 +771,11 @@ function uvTreeRowHTML(model, { node, depth, hasKids, open, path }) {
     barTip = depth === 0 ? 'Raw material' : `Carries ${uvRate(node.eq)}/min of ${uvNodeInfo(model, node.unit).name} (${barW.toFixed(0)}%)`;
     // Every row: the outputs this branch ends up in.
     if (n) {
-      const reach = model.sinks.filter(s => (model.attr.get(s.id).total.get(node.id) || 0) > 1e-6);
+      // Under defrag a branch knows whose flow it carries; otherwise every
+      // sink the item reaches.
+      const reach = node.bySink
+        ? model.sinks.filter(s => (node.bySink.get(s.id) || 0) > 1e-6)
+        : model.sinks.filter(s => (model.attr.get(s.id).total.get(node.id) || 0) > 1e-6);
       chips = reach.map(s => `<span><span class="uv-dot" style="background:${s.color}"></span>${uvIconHTML(model, s.id, 'uv-ico-s')}</span>`).join('');
     }
   }
@@ -889,7 +1082,7 @@ function uvGraphLayout(model, box = null) {
 function uvEdgeColor(model, e) {
   if (e.to === SINK_POWER) return SINK_FIXED_COLORS[SINK_POWER];
   if (e.to === SINK_DISPOSAL) return SINK_FIXED_COLORS[SINK_DISPOSAL];
-  const shares = usageSinkShares(model, e.to);
+  const shares = usageEdgeSinkShares(model, e) || usageSinkShares(model, e.to);
   const top = shares.sort((a, b) => b.share - a.share)[0];
   return top && top.share > 0.98 ? top.sink.color : UG.colors.edge;
 }
@@ -1698,7 +1891,13 @@ function uvOvRawHTML(plan) {
     const ratio = cap > 0 ? used / cap : null;
     if (ratio != null && ratio >= 0.98) atCap++;
     const state = ratio == null ? 'free' : ratio > 1 + 1e-6 ? 'over' : ratio >= 0.98 ? 'full' : ratio >= 0.85 ? 'near' : '';
-    const src = rawMaterialSourcesDB[id];
+    // What brings it in: the pickup building, or for forge Xiranite the forges
+    // themselves (they are counted under Buildings, not as a pickup).
+    const forgeCap = id === FORGE_XIRANITE_ID ? forgeXiraniteCap() : null;
+    const forgeLimit = facilityLimits.find(f => f.gameFacilityId === FORGE_OF_THE_SKY_ID)?.cap;
+    const src = forgeCap > 0
+      ? { facilityId: FORGE_OF_THE_SKY_ID, ratePerMinute: forgeCap / Number(forgeLimit) }
+      : rawMaterialSourcesDB[id];
     const pickup = src?.ratePerMinute > 0 && used > 1e-9 ? used / src.ratePerMinute : 0;
     const name = rawMaterialDisplayName(id);
     return `<div class="ov-raw ${state}${used > 1e-9 ? '' : ' idle'}">
@@ -1986,12 +2185,103 @@ function renderUsageOverview(plan) {
     raw.innerHTML = uvOvSection('Raw materials', '', '<p class="ov-note">Solve a production to see what it draws.</p>');
     side.innerHTML = '';
     bld.innerHTML = uvOvSection('Buildings', '', '<p class="ov-note">Solve a production to see its buildings.</p>');
-    return;
+  } else {
+    raw.innerHTML = uvOvRawHTML(plan) || uvOvSection('Raw materials', '', '<p class="ov-note">This plan draws no raw materials.</p>');
+    side.innerHTML = uvOvBalanceHTML(plan) + uvOvMetaHTML(plan);
+    bld.innerHTML = uvOvBuildingsHTML(plan) || uvOvSection('Buildings', '', '<p class="ov-note">This plan needs no buildings.</p>');
   }
-  raw.innerHTML = uvOvRawHTML(plan) || uvOvSection('Raw materials', '', '<p class="ov-note">This plan draws no raw materials.</p>');
-  side.innerHTML = uvOvBalanceHTML(plan) + uvOvMetaHTML(plan);
-  bld.innerHTML = uvOvBuildingsHTML(plan) || uvOvSection('Buildings', '', '<p class="ov-note">This plan needs no buildings.</p>');
+  syncOvPanes();
 }
+
+/* Runs `mutate`, then glides each of `els` from the height it had to the one
+   its new content gives it, so a table that gains or loses rows eases the
+   sections below it into place instead of jumping them. A glide already
+   under way is picked up from where it is. Heights that did not change, and
+   boxes that are not on screen, are left alone. */
+const _HEIGHT_EASE = { duration: 280, easing: 'cubic-bezier(.4, 0, .2, 1)' };
+function easeHeights(els, mutate) {
+  els = els.filter(Boolean);
+  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) { mutate(); return; }
+  const from = els.map(el => el.getBoundingClientRect().height);
+  els.forEach(el => el._heightEase?.cancel());
+  mutate();
+  els.forEach((el, i) => {
+    const to = el.getBoundingClientRect().height;
+    if (!from[i] || !to || Math.abs(from[i] - to) < 1) return;
+    el.classList.add('easing-height');
+    const glide = el._heightEase = el.animate([{ height: `${from[i]}px` }, { height: `${to}px` }], _HEIGHT_EASE);
+    glide.onfinish = glide.oncancel = () => {
+      if (el._heightEase !== glide) return;   // a newer glide has taken over
+      el._heightEase = null;
+      el.classList.remove('easing-height');
+    };
+  });
+}
+
+/* The two panes beside the product table (raw materials; balance and
+   metastorage) each fold away to the right into a narrow rail, leaving the
+   table the room: with the raw pane folded it centres itself in what is left
+   (the layout is all CSS, from the raw-off / side-off classes set here).
+   Buildings folds upward instead, to its header bar.
+   A UI preference like the active tab, so it is kept outside the shared build. */
+const OV_PANES_KEY = 'epc_ov_panes';
+const OV_PANE_NAMES = { raw: 'Raw materials', side: 'Balance', bld: 'Buildings' };
+// A first visit starts with all three folded, so the product table is not
+// buried under detail; anyone who has used the app before keeps them open
+// until they fold one. "First visit" is read here, before the main script
+// stores its version marker (epc_version) or a build (epc_v2), and is written
+// down at once so the next load does not mistake it for a returning one.
+const _ovPaneOff = (() => {
+  let v = null, firstVisit = false;
+  try {
+    v = JSON.parse(localStorage.getItem(OV_PANES_KEY));
+    firstVisit = !v && !localStorage.getItem('epc_version') && !localStorage.getItem('epc_v2');
+  } catch {}
+  const off = Object.fromEntries(Object.keys(OV_PANE_NAMES).map(id => [id, firstVisit || !!v?.[id]]));
+  if (firstVisit) try { localStorage.setItem(OV_PANES_KEY, JSON.stringify(off)); } catch {}
+  return off;
+})();
+
+function toggleOvPane(id) {
+  if (!(id in _ovPaneOff)) return;
+  _ovPaneOff[id] = !_ovPaneOff[id];
+  try { localStorage.setItem(OV_PANES_KEY, JSON.stringify(_ovPaneOff)); } catch {}
+  uvOvTipHide();
+  // Buildings slides shut; the side rails swap the grid's columns in one step.
+  easeHeights(id === 'bld' ? [document.getElementById('ov-bld')] : [], syncOvPanes);
+}
+
+// Applies the folded state, and names each rail after the sections its pane
+// holds right now (the side pane only has Metastorage when a transfer is on).
+function syncOvPanes() {
+  const overview = document.getElementById('ws-summary');
+  Object.keys(OV_PANE_NAMES).forEach(id => {
+    const off = _ovPaneOff[id];
+    overview?.classList.toggle(`${id}-off`, off);
+    const pane = document.getElementById(`ov-pane-${id}`);
+    const btn = pane?.querySelector('.ov-pane-btn');
+    if (!btn) return;
+    pane.classList.toggle('collapsed', off);
+    const name = [...pane.querySelectorAll('.ov-sec > .ov-head .panel-title')]
+      .map(t => t.textContent).join(' · ') || OV_PANE_NAMES[id];
+    const label = btn.querySelector('.ov-rail-label');
+    if (label) label.textContent = name;
+    btn.setAttribute('aria-expanded', String(!off));
+    btn.setAttribute('aria-label', `${off ? 'Expand' : 'Collapse'} ${name}`);
+  });
+}
+syncOvPanes();
+
+// A pane's whole header folds it, not just the chevron: the header of its
+// first section, that is (Metastorage's, further down the side pane, does
+// not). The headers are re-rendered with every plan, so the panes listen.
+document.querySelectorAll('.ov-pane').forEach(pane => {
+  pane.addEventListener('click', e => {
+    const head = e.target.closest?.('.ov-head');
+    if (head && pane.contains(head) && head.matches('.ov-pane > * > .ov-sec:first-child > .ov-head'))
+      toggleOvPane(pane.id.replace('ov-pane-', ''));
+  });
+});
 
 
 /* ── §8  DISPATCHER ───────────────────────────────────────────── */

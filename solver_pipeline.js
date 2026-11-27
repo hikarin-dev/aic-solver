@@ -2834,6 +2834,8 @@ async function runSolver(inPlace = false, pinAll = false) {
   // Forge recipes follow the forge-efficiency setting (endfield_calculator.js);
   // bring them up to date before any graph is built from them.
   if (typeof syncForgeEfficiency === 'function') syncForgeEfficiency();
+  // Likewise the Forge of the Sky recipes, for "Treat Xiranite from Forge as raw resource".
+  if (typeof syncXiraniteAsRaw === 'function') syncXiraniteAsRaw();
 
   // ─── Phase 1: Build graph ────────────────────────────────────────────
   // Collect all production item IDs (deduped) and any user recipe overrides,

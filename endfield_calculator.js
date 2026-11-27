@@ -39,12 +39,14 @@ function _indexRecipesBy(key, list) {
   return m;
 }
 
-// *All maps index the full catalogue and never change. They exist so the graph
-// builder can tell "nothing in the game produces this" (a genuine raw material)
-// apart from "the user switched off every producer" (a dead end, which must not
-// become a free source). Everything else reads the filtered maps below.
-const recipesByOutputAll = _indexRecipesBy('outputs', liveRecipesDB);
-const recipesByInputAll  = _indexRecipesBy('inputs',  liveRecipesDB);
+// *All maps index the full catalogue, whatever the user has switched off. They
+// exist so the graph builder can tell "nothing in the game produces this" (a
+// genuine raw material) apart from "the user switched off every producer" (a
+// dead end, which must not become a free source). Everything else reads the
+// filtered maps below. They are only rebuilt when a setting rewrites what a
+// recipe takes in (reindexRecipes).
+let recipesByOutputAll = _indexRecipesBy('outputs', liveRecipesDB);
+let recipesByInputAll  = _indexRecipesBy('inputs',  liveRecipesDB);
 
 // itemId -> [recipe, ...] that produce / consume it, enabled recipes only.
 let recipesByOutput = recipesByOutputAll;
@@ -61,6 +63,13 @@ function rebuildRecipeIndexes() {
   const enabled = liveRecipesDB.filter(r => isRecipeEnabled(r.id));
   recipesByOutput = _indexRecipesBy('outputs', enabled);
   recipesByInput  = _indexRecipesBy('inputs',  enabled);
+}
+
+// After a recipe's own inputs or outputs were replaced (syncXiraniteAsRaw).
+function reindexRecipes() {
+  recipesByOutputAll = _indexRecipesBy('outputs', liveRecipesDB);
+  recipesByInputAll  = _indexRecipesBy('inputs',  liveRecipesDB);
+  rebuildRecipeIndexes();
 }
 
 // Replace the whole set — used by the state loaders (localStorage, URL,
@@ -134,6 +143,96 @@ function applyPriceOverrides(profileId, overrides) {
 function selectPriceProfile(profileId) {
   priceProfileId = priceProfiles.some(p => p.id === profileId) ? profileId : defaultPriceProfileId();
   prices = profilePrices[priceProfileId] ||= { ...bundledPrices(priceProfileId) };
+  syncRegionAccent();
+  renderRegionToggles();
+}
+
+/* ═══════════════════════════════════════════════
+   REGION
+   A price profile and the raw-limit preset with the same id are one region
+   (rawLimitProfiles in recipes.json, which also carries its colour). The
+   region toggle (top bar, Prices dialog: setRegion) loads both, so the active
+   price profile is the region the workspace is on; the Products header and
+   the Prices dialog wear its colour. Editing a raw limit by hand changes
+   neither: the Raw Resource Limits tag just reads Custom.
+═══════════════════════════════════════════════ */
+function regionProfile(id) {
+  return (window.RECIPES_DB?.rawLimitProfiles || []).find(p => p.id === id);
+}
+function regionRawLimits(region) {
+  return Object.entries(region.limits)
+    .filter(([matId]) => itemById[matId])   // skip anything the blacklist removed
+    .map(([matId, cap]) => ({ matId, cap }));
+}
+function rawLimitsAre(region) {
+  const want = regionRawLimits(region);
+  return want.length === rawLimits.length
+    && want.every(w => rawLimits.some(r => r.matId === w.matId && Number(r.cap) === w.cap));
+}
+
+// Publishes the region colour as --region-now (and the one it replaces as
+// --region-was), then sweeps the new colour across everything that wears it.
+// The page is first painted in the colour last shown here (index.html reads
+// REGION_COLOR_KEY; the stylesheet's default is Wuling's, for a first visit),
+// so a load only sweeps when the state it loads is on another region.
+const REGION_COLOR_KEY = 'epc_region_color';
+let _regionShown = getComputedStyle(document.documentElement).getPropertyValue('--region-now').trim();
+let _regionSweepTimer = null;
+function syncRegionAccent() {
+  const color = regionProfile(priceProfileId)?.color || '';
+  if (!color || color === _regionShown) return;
+  const root = document.documentElement.style;
+  root.setProperty('--region-was', _regionShown);
+  root.setProperty('--region-now', color);
+  _regionShown = color;
+  try { localStorage.setItem(REGION_COLOR_KEY, color); } catch (e) {}
+  playRegionSweep();
+}
+
+// A .region-head is swept across its own width. A .region-fill (the colour
+// layer inside a button) is swept across the whole row its button sits in, so
+// the wipe starts at the row's left edge and reaches each button in turn, in
+// step with the header above it.
+function endRegionSweep() {
+  clearTimeout(_regionSweepTimer);
+  document.querySelectorAll('.region-sweep').forEach(el => el.classList.remove('region-sweep'));
+}
+function playRegionSweep() {
+  endRegionSweep();
+  // Only what is on screen: a class left on a closed dialog's header would
+  // replay the sweep whenever the dialog next opened.
+  [...document.querySelectorAll('.region-head, .region-fill')].filter(el => el.offsetParent).forEach(el => {
+    const row = el.classList.contains('region-fill') && el.parentElement?.parentElement;
+    if (row) {
+      const r = row.getBoundingClientRect(), b = el.getBoundingClientRect();
+      el.style.setProperty('--sweep-left', `${r.left - b.left}px`);
+      el.style.setProperty('--sweep-width', `${r.width}px`);
+    }
+    void el.offsetWidth;
+    el.classList.add('region-sweep');
+  });
+  _regionSweepTimer = setTimeout(endRegionSweep, 900);
+}
+
+/* ═══════════════════════════════════════════════
+   TOAST — one short status line, bottom right. A new one replaces the last.
+═══════════════════════════════════════════════ */
+let _toastTimer = null;
+function showToast(html, color) {
+  let el = document.getElementById('toast');
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'toast'; el.className = 'toast';
+    el.setAttribute('role', 'status');
+    document.body.appendChild(el);
+  }
+  el.innerHTML = html;
+  if (color) el.style.setProperty('--region', color); else el.style.removeProperty('--region');
+  el.classList.remove('show');
+  void el.offsetWidth;   // restart the entrance when one toast replaces another
+  el.classList.add('show');
+  clearTimeout(_toastTimer);
+  _toastTimer = setTimeout(() => el.classList.remove('show'), 3600);
 }
 
 // Solver cost weights loaded from assets/solver_config.js (window.SOLVER_CONFIG).
@@ -162,6 +261,11 @@ let depotItems     = [];
 let outpostCostDefault = 59688;
 let autoMetaTransfer = false;
 let roundUpFacilities = false;
+// Defrag sources: Tree, Graph and Cost give each product its own source of an
+// item made several ways, where they can, rather than the same blend of all
+// of them (usageDefrag in usage_views.js). Bookkeeping only; the solve is
+// untouched.
+let defragSources = false;
 
 // Forge efficiency: items converted per Xiragen across the whole forge build.
 // It stands in for per-tier forge modelling, since what a forge achieves
@@ -193,6 +297,67 @@ function syncForgeEfficiency() {
     r.facilityId = multi ? f.multiFacility : f.singleFacility;
   });
   _appliedForgeEff = forgeEfficiency;
+  if (typeof invalidateGraphCache === 'function') invalidateGraphCache();
+  if (typeof invalidateChainCache === 'function') invalidateChainCache();
+  return true;
+}
+
+// Treat Xiranite from Forge as a raw resource: the Xiranite that Forges of the
+// Sky make is taken as given. An item is either raw or made by recipes in the
+// graph, never both, and Xiranite has other producers (Xiragen through a
+// Transmuting Unit), so the item itself cannot be flagged raw without losing
+// them. The forges are isolated instead, the way the Xiragen vents are: a raw
+// resource of their own, "Xiranite (Forge)", which the forges' Xiranite
+// recipes turn into Xiranite one for one, in place of their ingredients and
+// gas environment. Nothing makes that resource, so the graph treats it as raw
+// and every view lists it as one; it is capped by the Forge of the Sky
+// facility limit (forgeXiraniteCap) rather than by a limit of its own. The
+// plan then stops building the Carbon and Clean Water chain behind the forges.
+// Their other recipes (Heavy Xiranite, Bumper-Rich) keep their inputs.
+const FORGE_OF_THE_SKY_ID = 'xiranite_oven_1';
+const XIRANITE_ID = 'item_xiranite_powder';
+const FORGE_XIRANITE_ID = 'resource_forge_xiranite';
+// Known by id only: it is not in itemsDB, so no picker offers it and no link
+// indexes it.
+itemById[FORGE_XIRANITE_ID] = {
+  id: FORGE_XIRANITE_ID, name: 'Xiranite (Forge)', itemType: 'Resource',
+  iconFile: itemById[XIRANITE_ID]?.iconFile, tier: itemById[XIRANITE_ID]?.tier || 1,
+  isLiquid: false, asTarget: false, rawUnit: '/min',
+};
+let xiraniteAsRaw = false;
+let _appliedXiraniteAsRaw = false;
+const skyXiraniteRecipes = liveRecipesDB
+  .filter(r => r.facilityId === FORGE_OF_THE_SKY_ID && (r.outputs || []).some(o => o.itemId === XIRANITE_ID))
+  .map(recipe => ({
+    recipe, inputs: recipe.inputs, hadGasEnv: 'gasEnv' in recipe, gasEnv: recipe.gasEnv,
+    rawInputs: [{
+      itemId: FORGE_XIRANITE_ID,
+      amount: recipe.outputs.filter(o => o.itemId === XIRANITE_ID).reduce((s, o) => s + o.amount, 0),
+    }],
+  }));
+
+// Xiranite per minute the forges can make as a raw resource: one forge's rate
+// times the Forge of the Sky facility limit. Null when that is not limited.
+function forgeXiraniteCap() {
+  const limit = facilityLimits.find(f => f.gameFacilityId === FORGE_OF_THE_SKY_ID);
+  const { recipe, rawInputs } = skyXiraniteRecipes[0] || {};
+  if (!limit || !recipe || !Number.isFinite(Number(limit.cap))) return null;
+  return calcRate(rawInputs[0].amount, recipe.craftingTime || 1) * Number(limit.cap);
+}
+
+// Rewrite those recipes for the current setting. Returns true if they changed,
+// in which case every index and cache built from recipe inputs is stale.
+function syncXiraniteAsRaw() {
+  if (_appliedXiraniteAsRaw === xiraniteAsRaw) return false;
+  skyXiraniteRecipes.forEach(({ recipe, inputs, rawInputs, hadGasEnv, gasEnv }) => {
+    recipe.inputs = xiraniteAsRaw ? rawInputs : inputs;
+    // 0, not absent: an absent tag falls back to the built-in environment table.
+    if (xiraniteAsRaw) recipe.gasEnv = 0;
+    else if (hadGasEnv) recipe.gasEnv = gasEnv;
+    else delete recipe.gasEnv;
+  });
+  _appliedXiraniteAsRaw = xiraniteAsRaw;
+  reindexRecipes();
   if (typeof invalidateGraphCache === 'function') invalidateGraphCache();
   if (typeof invalidateChainCache === 'function') invalidateChainCache();
   return true;
@@ -305,7 +470,7 @@ function _doSave() {
       priceProfile: priceProfileId,
       priceOverrides: Object.fromEntries(priceProfiles.map(p => [p.id, priceOverrides(p.id)])),
       autoSolve, prioritizeUnsellable: prioritizeUnsellableOn(), outpostCost,
-      autoMetaTransfer, roundUpFacilities, forgeEfficiency,
+      autoMetaTransfer, roundUpFacilities, forgeEfficiency, rebuildPhase, xiraniteAsRaw, defragSources,
       disabledRecipes: [...disabledRecipes],
       rawLimitSchemaVersion: RAW_LIMIT_SCHEMA_VERSION,
       recipePinSchemaVersion: RECIPE_PIN_SCHEMA_VERSION
@@ -323,6 +488,7 @@ function _doSave() {
    Append :i to a facility entry to mark it integer-only (MIP solve).
    pv is the recipe-pin schema version; a link without it predates the fix for
    phantom pins, so its :recipe_id segments are dropped on decode.
+   rp is the Rebuilding phase switched on in the Production panel, if any.
    pp is the active price profile and pr its edits against the bundled prices,
    as item:price, with item:- for a bundled item that was removed. Only the
    active profile travels; a link with pp but no pr means its bundled prices.
@@ -540,6 +706,9 @@ function encodeStateToUrl() {
     if (prioritizeUnsellableOn()) parts.push('pu=1');
     if (autoMetaTransfer) parts.push('mt=1');
     if (roundUpFacilities) parts.push('c=1');
+    if (rebuildPhase != null) parts.push('rp=' + rebuildPhase);
+    if (xiraniteAsRaw) parts.push('xr=1');
+    if (defragSources) parts.push('df=1');
     if (forgeEfficiency !== FORGE_EFF.default) parts.push('fe=' + forgeEfficiency);
 
     const outpostCost = parseFloat((document.getElementById('outpost-cost')?.value || '').replace(/,/g, '')) || outpostCostDefault;
@@ -648,6 +817,12 @@ function decodeStateFromUrl(hash = location.hash) {
     }
     autoMetaTransfer = map.mt === '1';
     roundUpFacilities = map.c === '1';
+    // Like mt and c: a link without rp has no Rebuilding phase switched on.
+    rebuildPhase = rebuildPhaseByNo(map.rp)?.phase ?? null;
+    _phaseDisplaced = {};
+    xiraniteAsRaw = map.xr === '1';
+    syncXiraniteAsRaw();
+    defragSources = map.df === '1';
     // Like mt and c: a link without fe describes the default setting.
     forgeEfficiency = map.fe != null ? clampForgeEff(map.fe) : FORGE_EFF.default;
     syncForgeEfficiency();
@@ -693,6 +868,11 @@ function _applyStateSnapshot(s) {
   if (s.outpostCost != null) outpostCostDefault = s.outpostCost;
   if (s.autoMetaTransfer != null) autoMetaTransfer = !!s.autoMetaTransfer;
   if (s.roundUpFacilities != null) roundUpFacilities = !!s.roundUpFacilities;
+  rebuildPhase = rebuildPhaseByNo(s.rebuildPhase)?.phase ?? null;
+  _phaseDisplaced = {};
+  xiraniteAsRaw = !!s.xiraniteAsRaw;
+  syncXiraniteAsRaw();
+  defragSources = !!s.defragSources;
   forgeEfficiency = s.forgeEfficiency != null ? clampForgeEff(s.forgeEfficiency) : FORGE_EFF.default;
   syncForgeEfficiency();
   const tog = document.getElementById('auto-solve-toggle');
@@ -801,6 +981,24 @@ function handleAutoMetaToggle() {
   if (typeof cancelScheduledSolverWork === 'function') cancelScheduledSolverWork();
   saveStateNow();
   scheduleControlSolve(!autoSolveOn());
+}
+function handleXiraniteRawToggle() {
+  xiraniteAsRaw = !!document.getElementById('xiranite-raw-toggle')?.checked;
+  clearTimeout(_controlSolveTimer); _controlSolveTimer = null;
+  clearTimeout(_settleTimer);
+  if (typeof cancelScheduledSolverWork === 'function') cancelScheduledSolverWork();
+  syncXiraniteAsRaw();
+  _lastGraph = null; _lastFacilityCounts = null; _lastPlacementCounts = null;
+  recomputeAllMax();
+  saveStateNow();
+  renderAll();
+  if (autoSolveOn()) runSolver(); else runSolver(false, true);
+}
+// Only the views read it, so the last solve is simply drawn again.
+function handleDefragToggle() {
+  defragSources = !!document.getElementById('defrag-toggle')?.checked;
+  saveStateNow();
+  renderUsagePanel(_lastPlanAggregates, false);
 }
 function handlePrioritizeUnsellableToggle() {
   tempPinnedId = null;
@@ -979,32 +1177,35 @@ function toggleSidePane() {
 /* ═══════════════════════════════════════════════
    RAW RESOURCE LIMITS PANEL
 ═══════════════════════════════════════════════ */
-// One header button per region (from rawLimitProfiles in recipes.json): the
-// summed output of every mineral bed in that region at full purity.
-function renderRawProfileButtons() {
-  const wrap = document.getElementById('raw-profile-btns');
-  if (!wrap || wrap.childElementCount) return;   // data is static; build once
+// The header tag says what the limits are right now: a region's preset (from
+// rawLimitProfiles in recipes.json: the summed output of every mineral bed in
+// that region at full purity), or Custom once any of them differs from one.
+// It only reports; the region toggle (setRegion) is what loads a preset.
+function renderRawProfileTag() {
+  const tag = document.getElementById('raw-profile-tag');
+  if (!tag) return;
   const profiles = window.RECIPES_DB?.rawLimitProfiles || [];
-  wrap.innerHTML = profiles.map((p, i) => {
-    const tip = `Raw resource limits for ${p.name}` + (p.gameVersion ? `, game version ${p.gameVersion}` : '');
-    return `<button type="button" class="raw-profile-btn" style="--region:${_esc(p.color || 'var(--accent)')}"
-      title="${_esc(tip)}" onclick="applyRawLimitProfile(${i})">${_esc(p.name)}</button>`;
-  }).join('');
+  tag.hidden = !profiles.length;
+  const region = profiles.find(rawLimitsAre);
+  tag.textContent = region ? region.name : 'Custom';
+  tag.classList.toggle('custom', !region);
+  if (region?.color) tag.style.setProperty('--region', region.color);
+  else tag.style.removeProperty('--region');
+  tag.title = region
+    ? `The full output of every mineral bed in ${region.name}` + (region.gameVersion ? `, game version ${region.gameVersion}` : '')
+    : 'Edited by hand. Pick a region in the top bar to load its limits.';
 }
 
-function applyRawLimitProfile(i) {
-  const profile = window.RECIPES_DB?.rawLimitProfiles?.[i];
-  if (!profile) return;
-  rawLimits = Object.entries(profile.limits)
-    .filter(([matId]) => itemById[matId])   // skip anything the blacklist removed
-    .map(([matId, cap]) => ({ matId, cap }));
+function setRawLimitCap(i, value) {
+  if (!rawLimits[i]) return;
+  rawLimits[i].cap = +value;
   invalidateChainCache();
-  renderResources(); saveStateNow(); recomputeMaxForRaw(); renderProducts();
+  renderRawProfileTag(); saveStateNow(); recomputeMaxForRaw(); renderProducts();
   if (autoSolveOn()) runSolver(); else runSolver(false, true);
 }
 
 function renderResources() {
-  renderRawProfileButtons();
+  renderRawProfileTag();
   const el = document.getElementById('res-list');
   el.innerHTML = '';
   if (!rawLimits.length) {
@@ -1024,7 +1225,7 @@ function renderResources() {
     d.style.gap = '0.375rem';
     d.innerHTML = `${icon(rl.matId)}<span class="item-name">${rawMaterialDisplayName(it)}</span>
       <input class="num-input" type="number" value="${rl.cap}" min="0"
-        onchange="rawLimits[${ri}].cap=+this.value;invalidateChainCache();saveStateNow();recomputeMaxForRaw();renderProducts();if(autoSolveOn())runSolver();else runSolver(false,true)">
+        onchange="setRawLimitCap(${ri}, this.value)">
       <span class="prod-max-label">${it.rawUnit || '/min'}</span>
       <button class="icon-btn del" onclick="delRawLimit(${ri})">✕</button>`;
     el.appendChild(d);
@@ -1482,28 +1683,63 @@ function pickProdMat(id) {
   addProductionItem(id);
 }
 /* ── Exclusion Zone Rebuilding phases ─────────────────────────────────────────
-   One button per phase (rebuildPhases in recipes.json). A phase draws a fixed
-   amount per minute and anything beyond it only fills the time-gated depot, so
-   its products are loaded pinned at exactly that rate. Default restores the
-   targets of the default configuration (initialization.json). Both replace the
-   whole production list; limits, batteries and prices are left alone. */
-function renderPhaseButtons() {
-  const wrap = document.getElementById('phase-btns');
-  if (!wrap || wrap.childElementCount) return;      // data is static; build once
-  const phases = window.RECIPES_DB?.rebuildPhases || [];
-  const row = document.getElementById('phase-row');
-  if (row) row.style.display = phases.length ? '' : 'none';
-  wrap.innerHTML = phases.map((ph, i) => {
-    const goods = Object.entries(ph.perMinute)
-      .map(([id, rate]) => `${itemById[id]?.name || id} ${_fmtN(rate)}/min`).join(', ');
-    const tip = `Phase ${ph.phase} · ${ph.name}${ph.repeatable ? ' (repeatable)' : ''}: ${goods}`;
-    return `<button type="button" class="phase-btn" title="${_esc(tip)}"
-      onclick="loadRebuildPhase(${i})">${ph.phase}</button>`;
-  }).join('');
+   One toggle per phase (rebuildPhases in recipes.json), at most one on at a
+   time. A phase draws a fixed amount per minute and anything beyond it only
+   fills the time-gated depot, so switching one on adds its products to the
+   production list pinned at exactly that rate, on top of whatever is already
+   there. Switching it off takes them out again, and picking another phase
+   swaps one set for the other. The phase stays on (rebuildPhase, saved and
+   carried in links as rp) while the user edits around it, until its last
+   product is removed or the whole list is replaced.
+   Default restores the targets of the default configuration
+   (initialization.json), replacing the whole list, and with them the phase
+   that configuration has on (or none). Limits, batteries and prices are left
+   alone by both. */
+let rebuildPhase = null;      // phase number that is switched on, or null
+// A target the user already had that a phase took over: { id: { rate, locked } },
+// put back when the phase goes. Only for this visit: a reload forgets it, and
+// the phase then simply removes the product.
+let _phaseDisplaced = {};
+
+function rebuildPhaseByNo(no) {
+  return (window.RECIPES_DB?.rebuildPhases || []).find(ph => ph.phase === Number(no)) || null;
+}
+// A phase read from a link or a saved state, or left behind by the user
+// deleting its products, only counts while one of its products is listed.
+function syncRebuildPhase() {
+  const ph = rebuildPhase == null ? null : rebuildPhaseByNo(rebuildPhase);
+  if (!ph || !Object.keys(ph.perMinute).some(id => prodEntry(id))) {
+    rebuildPhase = null;
+    _phaseDisplaced = {};
+  }
 }
 
-function _replaceProduction(entries) {
-  production = entries;
+function renderPhaseButtons() {
+  const wrap = document.getElementById('phase-btns');
+  if (!wrap) return;
+  const phases = window.RECIPES_DB?.rebuildPhases || [];
+  if (!wrap.childElementCount) {                    // data is static; build once
+    const row = document.getElementById('phase-row');
+    if (row) row.style.display = phases.length ? '' : 'none';
+    wrap.innerHTML = phases.map(ph => {
+      const goods = Object.entries(ph.perMinute)
+        .map(([id, rate]) => `${itemById[id]?.name || id} ${_fmtN(rate)}/min`).join(', ');
+      const tip = `Phase ${ph.phase} · ${ph.name}${ph.repeatable ? ' (repeatable)' : ''}: ${goods}`;
+      return `<button type="button" class="phase-btn" data-phase="${ph.phase}" title="${_esc(tip)}"
+        onclick="toggleRebuildPhase(${ph.phase})">${ph.phase}</button>`;
+    }).join('');
+  }
+  syncRebuildPhase();
+  wrap.querySelectorAll('.phase-btn').forEach(btn => {
+    const on = Number(btn.dataset.phase) === rebuildPhase;
+    btn.classList.toggle('active', on);
+    btn.setAttribute('aria-pressed', String(on));
+  });
+}
+
+// Shared tail for anything that adds, removes or replaces production targets
+// wholesale.
+function _productionChanged() {
   invalidateMaxCache();
   invalidateChainCache();
   _lastGraph = null; _lastFacilityCounts = null; _lastPlacementCounts = null;
@@ -1513,22 +1749,57 @@ function _replaceProduction(entries) {
   if (autoSolveOn()) runSolver(); else runSolver(false, true);
 }
 
-function loadRebuildPhase(i) {
-  const ph = window.RECIPES_DB?.rebuildPhases?.[i];
-  if (!ph) return;
-  _replaceProduction(Object.entries(ph.perMinute)
-    .filter(([id]) => itemById[id])
-    .map(([id, rate]) => ({ id, recipeId: '', rate, locked: true, optimized: false })));
+// `phase` is the Rebuilding phase the new list comes with, if any (the default
+// configuration can carry one); it is dropped if the list has none of its
+// products.
+function _replaceProduction(entries, phase = null) {
+  production = entries;
+  rebuildPhase = rebuildPhaseByNo(phase)?.phase ?? null;
+  _phaseDisplaced = {};
+  syncRebuildPhase();
+  _productionChanged();
+}
+
+// The phase that is on goes off; any other comes on in its place.
+function toggleRebuildPhase(no) {
+  const prev = rebuildPhase == null ? null : rebuildPhaseByNo(rebuildPhase);
+  const next = prev?.phase === Number(no) ? null : rebuildPhaseByNo(no);
+  if (!prev && !next) return;
+  // Out: what the outgoing phase listed and the incoming one does not.
+  Object.keys(prev?.perMinute || {}).forEach(id => {
+    if (next && id in next.perMinute) return;
+    const was = _phaseDisplaced[id];
+    delete _phaseDisplaced[id];
+    const i = production.findIndex(p => p.id === id);
+    if (i < 0) return;
+    if (was) Object.assign(production[i], was, { optimized: false });
+    else {
+      production.splice(i, 1);
+      if (tempPinnedId === id) tempPinnedId = null;
+    }
+  });
+  // In: the incoming phase's products, pinned at its rates. One the list
+  // already has is taken over where it stands rather than added twice.
+  Object.entries(next?.perMinute || {}).forEach(([id, rate]) => {
+    if (!itemById[id]) return;
+    const p = prodEntry(id);
+    if (!p) { production.push({ id, recipeId: '', rate, locked: true, optimized: false }); return; }
+    if (!(prev && id in prev.perMinute)) _phaseDisplaced[id] = { rate: p.rate, locked: p.locked };
+    Object.assign(p, { rate, locked: true, optimized: false });
+    if (tempPinnedId === id) tempPinnedId = null;
+  });
+  rebuildPhase = next ? next.phase : null;
+  _productionChanged();
 }
 
 async function loadDefaultProduction() {
   try {
     const r = await fetch('initialization.json');
     const config = r.ok ? (await r.json())?.config : null;
-    const t = config && new URLSearchParams(String(config).replace(/^#/, '')).get('t');
+    const params = new URLSearchParams(String(config || '').replace(/^#/, ''));
+    const t = config && params.get('t');
     if (t == null) return;
-    const pv = new URLSearchParams(String(config).replace(/^#/, '')).get('pv');
-    _replaceProduction(_decodeProductionParam(t, pv));
+    _replaceProduction(_decodeProductionParam(t, params.get('pv')), params.get('rp'));
   } catch (e) {
     logS('Could not load the default configuration', 'err');
   }
@@ -1558,6 +1829,8 @@ function removeFromProduction(id) {
   if (idx < 0) return;
   production.splice(idx, 1);
   if (tempPinnedId === id) tempPinnedId = null;
+  delete _phaseDisplaced[id];
+  syncRebuildPhase();
   invalidateChainCache();
   _lastGraph = null; _lastFacilityCounts = null; _lastPlacementCounts = null;
   renderAll();
@@ -1621,7 +1894,7 @@ function scheduleSettle() {
   }, SETTLE_DELAY);
 }
 
-// The forge-efficiency slider at the foot of Facility Limits. Dragging snaps
+// The forge-efficiency slider in the Advanced Settings panel. Dragging snaps
 // to the preset layouts and only previews the value; releasing it re-solves.
 const FORGE_EFF_SNAP = 0.12;
 function snapForgeEff(v) {
@@ -1893,18 +2166,51 @@ function addPriceEntry(id) {
   renderPricesTab();
   saveState();   // a 0 price changes no solve, but the row should survive a refresh
 }
+// The region toggle, wherever it stands (.region-toggle: the top bar and the
+// Prices dialog): one pill per price profile, the active one filled.
+function renderRegionToggles() {
+  const html = priceProfiles.map(p => {
+    const color = regionProfile(p.id)?.color, on = p.id === priceProfileId;
+    return `<button type="button" class="region-pill${on ? ' active' : ''}" aria-pressed="${on}"${color ? ` style="--region:${_esc(color)}"` : ''}
+      onclick="setRegion('${p.id}', this)">${_esc(p.name)}</button>`;
+  }).join('');
+  document.querySelectorAll('.region-toggle').forEach(el => { el.innerHTML = html; });
+}
 function renderPriceProfileBar() {
-  const tabs = document.getElementById('price-profile-tabs');
-  if (tabs) tabs.innerHTML = priceProfiles.map(p =>
-    `<button class="tab${p.id === priceProfileId ? ' active' : ''}" onclick="setPriceProfile('${p.id}')">${p.name}</button>`).join('');
+  renderRegionToggles();
   const reset = document.getElementById('price-reset-btn');
   if (reset) reset.disabled = !Object.keys(priceOverrides(priceProfileId)).length;
 }
-function setPriceProfile(id) {
-  if (id === priceProfileId) return;
-  selectPriceProfile(id);
-  renderPricesTab();
+
+// Puts the workspace on a region: its prices and its raw limits (see REGION).
+// Picking the region already on still reloads its raw limits if they have
+// been edited, which is how Custom limits get back to a preset. The toast
+// says what moved, since one click changes two panels: in the Prices dialog
+// the prices are the obvious part, so it only mentions the limits.
+function setRegion(id, from) {
+  const region = regionProfile(id);
+  const pricesMove = id !== priceProfileId && priceProfiles.some(p => p.id === id);
+  const limitsMove = !!region && !rawLimitsAre(region);
+  if (!pricesMove && !limitsMove) return;
+  // Read now: every re-render below replaces the pill that was clicked.
+  const host = from?.closest?.('.region-toggle');
+  const inDialog = !!host?.closest('#page-prices');
+  if (pricesMove) selectPriceProfile(id);
+  if (limitsMove) {
+    rawLimits = regionRawLimits(region);
+    invalidateChainCache();
+    renderResources(); recomputeMaxForRaw(); renderProducts();
+  }
+  const pricesOpen = !!document.getElementById('page-prices')?.classList.contains('open');
+  if (pricesOpen) renderPricesTab();
+  const name = `<b>${_esc(region?.name || priceProfiles.find(p => p.id === id)?.name || id)}</b>`;
+  const said = !pricesMove ? `Raw resource limits reset to ${name}`
+    : !limitsMove ? (inDialog ? '' : `Prices set to ${name}`)
+    : inDialog ? `Raw resource limits also set to ${name}`
+    : `Prices and raw resource limits set to ${name}`;
+  if (said) showToast(said, region?.color);
   setPrice();
+  host?.querySelector('.region-pill.active')?.focus({ preventScroll: true });   // keep the keyboard's place
 }
 function resetPriceProfile() {
   const name = priceProfiles.find(p => p.id === priceProfileId)?.name || priceProfileId;
@@ -2183,12 +2489,17 @@ function computeSummary() {
   });
   const outpostCost = parseFloat((document.getElementById('outpost-cost')?.value||'').replace(/,/g,'')) || outpostCostDefault;
   const totalFixedCost = outpostCost;
-  const summaryStarted = performance.now();
-  renderSummaryTable(netRates, totalFixedCost, liveUpdate);
-  _lastSummaryRenderMs = performance.now() - summaryStarted;
-  const usageStarted = performance.now();
-  renderUsagePanel(_lastPlanAggregates, liveUpdate);
-  _lastUsageRenderMs = performance.now() - usageStarted;
+  // The table and the two panes beside it share a grid row: when a new plan
+  // changes how many rows any of them has, they glide to their new heights
+  // and Buildings slides with them rather than jumping.
+  easeHeights(['summary-body', 'ov-raw', 'ov-side'].map(id => document.getElementById(id)), () => {
+    const summaryStarted = performance.now();
+    renderSummaryTable(netRates, totalFixedCost, liveUpdate);
+    _lastSummaryRenderMs = performance.now() - summaryStarted;
+    const usageStarted = performance.now();
+    renderUsagePanel(_lastPlanAggregates, liveUpdate);
+    _lastUsageRenderMs = performance.now() - usageStarted;
+  });
   // A settled solve persists the final slider state. Intermediate pointer
   // positions do not need to churn the persistence debounce timer.
   if (!liveUpdate) saveState();
@@ -2229,7 +2540,13 @@ function renderSummaryTable(netRates, fixedCost, incremental = false) {
     .filter(pb => !prodIds.has(pb.matId))
     .map(pb => ({ it: itemById[pb.matId], net: -pb.rate, ihr: -pb.rate * priceOf(pb.matId) * 60 }))
     .filter(r => r.it && Math.abs(r.net) >= 5e-4);
-  const visibleProd = production.filter(p => Math.abs(netRates[p.id] || 0) >= 5e-4);
+  // A product that nets to nothing has no row, unless power burns it: that one
+  // always shows, as "made (-burned)", so a plan that makes exactly what its
+  // batteries eat still says where the power comes from.
+  const visibleProd = production.filter(p => Math.abs(netRates[p.id] || 0) >= 5e-4 || batRateMap[p.id] > 0);
+  // Copy / Save sit under the table, outside it: they are not redrawn with it.
+  const actions = document.getElementById('summary-actions');
+  if (actions) actions.hidden = !visibleProd.length && !batOnlyRows.length;
   if (!visibleProd.length && !batOnlyRows.length) {
     el.innerHTML = '<div class="empty-state">No production items added yet</div>';
     delete el.dataset.summaryStructure;
@@ -2245,14 +2562,14 @@ function renderSummaryTable(netRates, fixedCost, incremental = false) {
   const rows = [];
   production.forEach(p => {
     const net = netRates[p.id] || 0;
-    if (Math.abs(net) < 5e-4) return;
+    const batRate = batRateMap[p.id] || 0;
+    if (Math.abs(net) < 5e-4 && !(batRate > 0)) return;
     const it = itemById[p.id]; if (!it) return;
     const ihr = priceOf(p.id) * net * 60;
     let statusIcon = p.locked
       ? `<i data-lucide="lock" class="status-icon" style="color:var(--locked);"></i>`
       : p.optimized ? `<i data-lucide="badge-check" class="status-icon" style="color:var(--positive);"></i>` : '';
     const iconOrPlaceholder = statusIcon || `<span class="status-icon status-icon-placeholder"></span>`;
-    const batRate = batRateMap[p.id] || 0;
     const rateSpan = batRate > 0
       ? `<span class="summary-rate-primary">${_fmtRate(p.rate || 0)}</span><span class="summary-rate-battery" style="color:var(--text3);margin-left:0.3em;">(-${_fmtRate(batRate)})</span>`
       : `<span class="summary-rate-primary">${_fmtRate(net)}</span>`;
@@ -2306,10 +2623,84 @@ function renderSummaryTable(netRates, fixedCost, incremental = false) {
     <div class="sg-cell sg-head sg-right">Bill / hour</div>
     ${rows.map(({ id, it, ihr, perMinCell }) => buildSumProductRow(id, it.iconFile, it.name, perMinCell, priceOf(it.id), ihr, it.fillIcon)).join('')}
     ${buildSumTotalRows(totals)}
-    <div class="sg-cell sg-save-row" style="grid-column:1/-1;"><button class="btn-save-snapshot" onclick="saveSnapshot()">Save Production</button></div>
   </div>`;
   el.dataset.summaryStructure = structure;
   if (typeof lucide !== 'undefined') lucide.createIcons({ el });
+}
+
+/* ═══════════════════════════════════════════════
+   COPY SUMMARY AS IMAGE
+   Renders the Products section (header, table, totals; not the buttons) to a
+   PNG and puts it on the clipboard. html-to-image does the render and is
+   fetched on first use. Where the clipboard cannot take an image (no HTTPS,
+   or an older browser) the PNG is downloaded instead.
+═══════════════════════════════════════════════ */
+let _htmlToImage = null;
+function loadHtmlToImage() {
+  return _htmlToImage ||= new Promise((resolve, reject) => {
+    const s = document.createElement('script');
+    s.src = 'https://cdn.jsdelivr.net/npm/html-to-image@1.11.11/dist/html-to-image.js';
+    s.onload = () => window.htmlToImage ? resolve(window.htmlToImage) : reject(new Error('html-to-image did not load'));
+    s.onerror = () => { _htmlToImage = null; s.remove(); reject(new Error('html-to-image did not load')); };
+    document.head.appendChild(s);
+  });
+}
+
+async function renderSummaryImage() {
+  const section = document.querySelector('.ov-a-products');
+  const body = document.getElementById('summary-body');
+  const lib = await loadHtmlToImage();
+  endRegionSweep();   // a sweep caught mid-way would be rendered from its first frame
+  // The section can be stretched taller than its table by the grid row it
+  // shares, and wider once the panes beside it are folded: crop to the
+  // table's last row and to the header's width (the render lays the section
+  // out at that width, so the centred block fills it).
+  const box = section.querySelector('.ov-head').getBoundingClientRect();
+  const blob = await lib.toBlob(section, {
+    width: Math.ceil(box.width),
+    height: Math.ceil(body.getBoundingClientRect().bottom - box.top),
+    pixelRatio: 2,
+    backgroundColor: '#09090b',
+    filter: node => node.id !== 'summary-actions',
+  });
+  if (!blob) throw new Error('empty render');
+  return blob;
+}
+
+let _copyDoneTimer = null;
+async function copySummaryImage(btn) {
+  if (btn.classList.contains('busy')) return;
+  btn.classList.add('busy');
+  const render = renderSummaryImage();
+  try {
+    // The clipboard is handed the pending render rather than its result, so
+    // the write still counts as part of this click once the render is done.
+    let copied = false;
+    if (navigator.clipboard?.write && window.ClipboardItem) {
+      try {
+        await navigator.clipboard.write([new ClipboardItem({ 'image/png': render })]);
+        copied = true;
+      } catch (e) {}
+    }
+    const blob = await render;
+    if (copied) {
+      showToast('Production summary copied as an image', _regionShown);
+    } else {
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = 'production-summary.png';
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+      showToast('Clipboard unavailable here, so the image was downloaded', _regionShown);
+    }
+    btn.classList.add('done');
+    clearTimeout(_copyDoneTimer);
+    _copyDoneTimer = setTimeout(() => btn.classList.remove('done'), 1600);
+  } catch (e) {
+    showToast('Could not render the production summary', 'var(--danger)');
+  } finally {
+    btn.classList.remove('busy');
+  }
 }
 
 /* Solver core (logS, updateSlidersInPlace, runSolver) → solver_pipeline.js § 7 */
@@ -2341,9 +2732,9 @@ function snapshotRowsFromCurrent() {
   const rows = [];
   production.forEach(p => {
     const net = netRates[p.id] || 0;
-    if (Math.abs(net) < 5e-4) return;
-    const it = itemById[p.id]; if (!it) return;
     const batRate = batRateMap[p.id] || 0;
+    if (Math.abs(net) < 5e-4 && !(batRate > 0)) return;   // as in renderSummaryTable
+    const it = itemById[p.id]; if (!it) return;
     rows.push({ name: it.name, iconFile: it.iconFile, fillIcon: it.fillIcon, rate: net, grossRate: p.rate || 0, batRate, sell: priceOf(p.id), ihr: priceOf(p.id) * net * 60, locked: !!p.locked });
   });
   // Battery-only rows
@@ -2382,6 +2773,9 @@ function saveSnapshot() {
       autoMetaTransfer,
       roundUpFacilities,
       forgeEfficiency,
+      rebuildPhase,
+      xiraniteAsRaw,
+      defragSources,
       disabledRecipes: [...disabledRecipes],
       rawLimitSchemaVersion: RAW_LIMIT_SCHEMA_VERSION,
       outpostCost,
@@ -2408,6 +2802,12 @@ function loadSnapshot(id) {
   depotItems     = normalizeDepot(snap.state.depotItems);
   autoMetaTransfer = !!snap.state.autoMetaTransfer;
   roundUpFacilities = !!snap.state.roundUpFacilities;
+  rebuildPhase = rebuildPhaseByNo(snap.state.rebuildPhase)?.phase ?? null;
+  _phaseDisplaced = {};
+  syncRebuildPhase();
+  xiraniteAsRaw = !!snap.state.xiraniteAsRaw;
+  syncXiraniteAsRaw();
+  defragSources = !!snap.state.defragSources;
   forgeEfficiency = snap.state.forgeEfficiency != null ? clampForgeEff(snap.state.forgeEfficiency) : FORGE_EFF.default;
   syncForgeEfficiency();
   setDisabledRecipes(snap.state.disabledRecipes);
@@ -2499,6 +2899,10 @@ function deleteSnapshotConfirm(id) {
 function renderAll() {
   const metaTog = document.getElementById('auto-meta-toggle');
   if (metaTog) metaTog.checked = autoMetaTransfer;
+  const xrTog = document.getElementById('xiranite-raw-toggle');
+  if (xrTog) xrTog.checked = xiraniteAsRaw;
+  const dfTog = document.getElementById('defrag-toggle');
+  if (dfTog) dfTog.checked = defragSources;
   const ceilTog = document.getElementById('round-facilities-toggle');
   if (ceilTog) ceilTog.checked = roundUpFacilities;
   renderResources();

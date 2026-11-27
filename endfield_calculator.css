@@ -373,7 +373,17 @@ header.top-nav {
 .ov-a-side > .ov-sec + .ov-sec { border-top: 1px solid var(--border); }
 /* The summary grid stretches to its column here, whatever width
    renderSummaryTable asked for. */
-.ov-a-products .production-summary-wrap { max-width: none !important; }
+.ov-a-products .production-summary-wrap { max-width: var(--prod-max, none) !important; }
+/* Once the panes beside it are folded away (below) the products column is
+   wider than the table wants to be: --prod-max then caps the header and the
+   table at the table's own width, centred in the column, and --prod-edge
+   draws the block's two sides. */
+.ov-a-products { display: flex; flex-direction: column; align-items: center; }
+.ov-a-products > * {
+  width: 100%;
+  max-width: var(--prod-max, none);
+  box-shadow: -1px 0 var(--prod-edge, transparent), 1px 0 var(--prod-edge, transparent);
+}
 /* Two columns once the products table's own width plus a raw column that
    keeps its names whole both fit. Both grow with the root size, hence rem;
    the 800px floor keeps tablets on one column. */
@@ -387,6 +397,117 @@ header.top-nav {
 @container ws (min-width: 83rem) {
   .ws-overview { grid-template-columns: minmax(min-content, var(--main-window-width)) minmax(0, 1fr); }
   .ov-a-col { grid-template-columns: minmax(0, 1fr) minmax(0, 22rem); grid-template-rows: none; }
+}
+
+/* FOLDING PANES — the raw and side panes (.ov-pane-rail) each fold to the
+   right into a rail (.collapsed; the overview carries raw-off / side-off).
+   The button is a chevron in the pane's top-right corner, and the whole rail
+   once folded, with the pane's name running down it.
+   One column (narrow): a folded pane is a bar, like a collapsed side panel. */
+.ov-pane { position: relative; }
+.ov-pane-btn {
+  position: absolute;
+  top: 0.5rem;
+  right: 0.625rem;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4375rem;
+  min-width: 1.25rem;
+  height: 1.25rem;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text3);
+  font: inherit;
+  font-size: 0.6875rem;
+  line-height: 1;
+  cursor: pointer;
+}
+.ov-pane-btn:hover { color: var(--text); }
+.ov-pane-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.ov-pane-btn .chevron { display: inline-block; transition: transform 0.25s cubic-bezier(.4,0,.2,1); }
+.ov-rail-label {
+  display: none;
+  font-size: 0.625rem;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  color: var(--text2);
+}
+/* The pane's header (its first section's) is the handle for the fold, with
+   the chevron as its mark; keep its text clear of the chevron. */
+.ov-pane > * > .ov-sec:first-child > .ov-head {
+  padding-right: 2.25rem;
+  cursor: pointer;
+  user-select: none;
+  transition: background 0.12s;
+}
+/* The handle lights up under the pointer, folded or open, the same way a
+   folded rail does: over the header or over the chevron that sits on it. */
+.ov-pane > * > .ov-sec:first-child > .ov-head:hover,
+.ov-pane:has(> .ov-pane-btn:hover) > * > .ov-sec:first-child > .ov-head { background: var(--bg-raised); }
+.ov-pane:has(> * > .ov-sec:first-child > .ov-head:hover) > .ov-pane-btn { color: var(--text); }
+.ov-pane.collapsed .chevron { transform: rotate(-90deg); }
+.ov-pane-rail.collapsed > :not(.ov-pane-btn) { display: none; }
+.ov-pane-rail.collapsed > .ov-pane-btn {
+  position: static;
+  width: 100%;
+  height: auto;
+  justify-content: flex-start;
+  padding: 0.625rem 0.875rem;
+}
+.ov-pane-rail.collapsed > .ov-pane-btn { transition: background 0.12s; }
+.ov-pane-rail.collapsed > .ov-pane-btn:hover { background: var(--bg-raised); }
+.ov-pane-rail.collapsed .ov-rail-label { display: inline; }
+/* Buildings folds the other way, upward to its own header, which stays (it
+   carries the totals). Its cards are boxed, so they stand a little clear of
+   the header rather than butting up against its hover band. */
+.ov-pane-bar .ov-body { padding-top: 0.375rem; }
+/* The body stays in place while the fold is still gliding shut, and goes
+   once it has. */
+.ov-pane-bar.collapsed > :not(.easing-height) .ov-body { display: none; }
+.ov-pane-bar.collapsed .ov-head { padding-bottom: 0.625rem; }
+/* A box whose content just changed height, gliding to its new height
+   (easeHeights) rather than jumping the sections below it. */
+.easing-height { overflow: hidden !important; }
+/* Beside the table: the chevron points the way the pane folds, and a folded
+   pane is a rail. Stacked panes (medium) go side by side as soon as one is
+   folded, so the rail stands at full height beside the other. With both
+   folded — or, on a wide workspace, just the raw pane, which is the one that
+   takes the spare width — the products column takes the room instead. */
+@container ws (min-width: 800px) and (min-width: 46rem) {
+  .ov-pane-rail .chevron { transform: rotate(-90deg); }
+  .ov-pane-rail.collapsed .chevron { transform: rotate(90deg); }
+  .ov-pane-rail.collapsed > .ov-pane-btn {
+    width: 2rem;
+    height: 100%;
+    flex-direction: column;
+    padding: 0.6875rem 0;
+  }
+  .ov-pane-rail.collapsed .ov-rail-label { writing-mode: vertical-rl; }
+  .ws-overview.side-off .ov-a-col { grid-template-rows: none; grid-template-columns: minmax(0, 1fr) auto; }
+  .ws-overview.raw-off .ov-a-col { grid-template-rows: none; grid-template-columns: auto minmax(0, 1fr); }
+  .ws-overview.raw-off.side-off .ov-a-col { grid-template-columns: auto auto; }
+  .ws-overview.raw-off.side-off {
+    grid-template-columns: minmax(min-content, 1fr) auto;
+    --prod-max: var(--main-window-width);
+    --prod-edge: var(--border);
+  }
+}
+@container ws (min-width: 83rem) {
+  .ws-overview.raw-off {
+    grid-template-columns: minmax(min-content, 1fr) auto;
+    --prod-max: var(--main-window-width);
+    --prod-edge: var(--border);
+  }
+  .ws-overview.raw-off .ov-a-col { grid-template-columns: auto 22rem; }
+  .ws-overview.raw-off.side-off .ov-a-col { grid-template-columns: auto auto; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ov-pane-btn .chevron { transition: none; }
 }
 .ov-head { display: flex; align-items: baseline; gap: 0.75rem; padding: 0.625rem 0.875rem 0.375rem; }
 .ov-sub { font-size: 0.6875rem; color: var(--text3); }
@@ -521,14 +642,37 @@ header.top-nav {
 .ov-tip .rcp-card-title { display: flex; gap: 0.5rem; white-space: normal; }
 .ov-tip .rcp-card-title .uv-num { margin-left: auto; color: var(--text); white-space: nowrap; }
 .ov-tip .rcp-card-body { width: auto; }
-/* Rates run to five digits and beyond, so the count moves under the icon,
-   inside the tile, and the tile widens to fit it: nothing clipped, nothing
-   drawn over the icon. */
-.ov-tip .rcp-slots { flex-wrap: nowrap; align-items: stretch; }
-.ov-tip .rcp-slot { display: flex; flex-direction: column; align-items: center; width: auto; min-width: var(--rcp-slot); height: auto; min-height: var(--rcp-slot); }
-.ov-tip .rcp-slot-img { width: calc(var(--rcp-slot) - 2px); height: calc(var(--rcp-slot) - 3px); flex: none; }
-.ov-tip .rcp-slot-n { position: static; padding: 0 0.1875rem 0.0625rem; background: none; white-space: nowrap; }
-.ov-tip .rcp-conv { width: auto; min-width: 2.4rem; }
+/* Rates run to five digits and beyond, too long for the tile's corner. So
+   here the tile is the icon alone, kept square, and the count sits under it:
+   the slot becomes a plain column and the icon wears the tile's frame and
+   rarity edge. The arrow stays level with the tiles, not with tile-plus-count. */
+.ov-tip .rcp-card-body { align-items: flex-start; }
+.ov-tip .rcp-slots { flex-wrap: nowrap; align-items: flex-start; }
+.ov-tip .rcp-slot:not(.rcp-slot-empty) {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.125rem;
+  width: auto;
+  min-width: var(--rcp-slot);
+  height: auto;
+  background: none;
+  border: 0;
+  border-radius: 0;
+  overflow: visible;
+}
+.ov-tip .rcp-slot-img {
+  box-sizing: border-box;
+  flex: none;
+  width: var(--rcp-slot);
+  height: var(--rcp-slot);
+  border: 1px solid var(--border);
+  border-bottom: 2px solid var(--rarity, var(--tier1));
+  border-radius: 0.1875rem;
+  background: var(--bg4);
+}
+.ov-tip .rcp-slot-n { position: static; padding: 0; background: none; white-space: nowrap; }
+.ov-tip .rcp-conv { width: auto; min-width: 2.4rem; height: var(--rcp-slot); }
 .ov-tip .rcp-time { white-space: nowrap; }
 .ov-tip-note { display: flex; align-items: center; gap: 0.25rem; padding: 0.25rem 0.15rem 0; font-size: 0.625rem; color: var(--text3); }
 .ov-tip-note .uv-num { color: var(--text2); }
@@ -813,27 +957,93 @@ body.modal-open { overflow: hidden; }
 }
 .pill.purple { color: var(--text2); }
 
-/* Region raw-limit presets in the Raw Resource Limits header. Each button takes
-   its region's colour from the game data (DomainDataTable.domainColor) via
-   --region; both region colours are light, so the label stays dark. */
-.raw-profile-btns { display: inline-flex; gap: 0.25rem; }
-.raw-profile-btn {
-  padding: 0.125rem 0.5rem;
-  border: 1px solid var(--region);
-  border-radius: 0.625rem;
-  background: var(--region);
+/* REGION PILLS — one shape for everything that names a region: the tag in the
+   Raw Resource Limits header and the region toggles (top bar, Prices dialog).
+   A region's colour comes from the game data (DomainDataTable.domainColor)
+   via --region; both region colours are light, so a label on one stays dark.
+   --pill-h is the tag's height, level with the count pill beside it. */
+:root { --pill-h: calc(0.75rem + 0.25rem + 2px); }
+
+/* What the raw limits are right now: a region's preset, or Custom once any of
+   them has been edited away from one (renderRawProfileTag). A label, not a
+   control: the region toggle is what loads a preset. */
+.raw-profile-tag {
+  display: inline-flex;
+  align-items: center;
+  height: var(--pill-h);
+  padding: 0 0.5rem;
+  border: 1px solid var(--region, var(--border2));
+  border-radius: 999px;
+  background: var(--region, var(--bg4));
   color: #111111;
-  font: inherit;
   font-size: 0.625rem;
   font-weight: 700;
   line-height: 1.2;
   white-space: nowrap;
-  cursor: pointer;
-  transition: filter 0.12s;
 }
-.raw-profile-btn:hover { filter: brightness(1.12); }
-.raw-profile-btn:active { filter: brightness(0.92); }
-.raw-profile-btn:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+.raw-profile-tag.custom { color: var(--text2); font-weight: 600; }
+.raw-profile-tag[hidden] { display: none; }
+
+/* The toggle: a pill-shaped track holding one pill per region, sized as a
+   button — as tall as the top bar's buttons it sits beside, with their type
+   size. The region that is on is filled with its colour; the others show it
+   as a dot beside the name. */
+.region-toggle {
+  display: inline-flex;
+  flex: none;
+  gap: 0.125rem;
+  height: calc(1.75rem + 2px);
+  padding: 0.1875rem;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--bg-panel);
+}
+.region-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  padding: 0 0.75rem;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text2);
+  font: inherit;
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.12s, color 0.12s;
+}
+.region-pill::before {
+  content: '';
+  width: 0.4375rem;
+  height: 0.4375rem;
+  border-radius: 50%;
+  background: var(--region, var(--accent));
+}
+.region-pill:hover { color: var(--text); }
+.region-pill.active { background: var(--region, var(--accent)); color: #111111; }
+.region-pill.active::before { background: #111111; }
+.region-pill:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+/* In the top bar it sits just ahead of the dialog buttons. On a phone the bar
+   has no room for both, so those buttons go down to their icons (the labels
+   stay for screen readers) and the pills lose their dots. */
+header.top-nav > .region-toggle { margin-left: auto; }
+header.top-nav > .region-toggle + .top-actions { margin-left: 0; }
+@media (max-width: 540px) {
+  header.top-nav .region-pill { padding: 0 0.5rem; }
+  header.top-nav .region-pill::before { content: none; }
+  .top-btn { position: relative; padding: 0.3125rem 0.4375rem; }
+  .top-btn > span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}
 
 .empty-state {
   text-align: center;
@@ -1123,22 +1333,26 @@ body.modal-open { overflow: hidden; }
   transition: border-color 0.12s, background 0.12s, color 0.12s;
 }
 .phase-btn:hover { border-color: var(--accent); color: var(--text); }
+/* The phase that is switched on (one at most), lit like the active tab. */
+.phase-btn.active { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
 .phase-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .phase-default { margin-left: 0.25rem; }
 
-/* Forge efficiency (items per Xiragen), the last row of Facility Limits, under
-   its add row: so the rule that separates it sits above it, and nothing below
-   it but the panel's own edge. */
+/* Forge efficiency (items per Xiragen), a row of the Advanced Settings panel.
+   Rows there are parted by a rule above every row but the first. */
 .forge-eff-row {
   flex-wrap: wrap;
   justify-content: flex-end;
-  margin-top: 0.5rem;
-  padding-top: 0.5rem;
   padding-bottom: 0;
   border-bottom: 0;
-  border-top: 1px solid var(--border-inner);
   row-gap: 0.125rem;
 }
+#panel-adv .prod-options-row + .prod-options-row {
+  margin-top: 0.5rem;
+  padding-top: 0.5rem;
+  border-top: 1px solid var(--border-inner);
+}
+#panel-adv .prod-options-row:last-child { padding-bottom: 0; border-bottom: 0; }
 .forge-eff-range {
   flex: 1 1 7rem;
   min-width: 6rem;
@@ -1485,13 +1699,43 @@ tr:hover td { background: rgba(255,255,255,.02); }
   text-align: right;
 }
 
-/* SAVE BUTTON ROW */
+/* SUMMARY ACTIONS — Copy and Save, under the table. */
 .sg-save-row {
   padding: 0.5rem 0.625rem;
   border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border-inner);
   display: flex;
   justify-content: flex-end;
+  gap: 0.375rem;
 }
+.sg-save-row[hidden] { display: none; }
+/* Cut from the same cloth as the Products header above them: flat region
+   colour and the section labels' small tracked capitals, on the app's usual
+   button corners. */
+.sg-save-row .region-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.375rem;
+  height: 1.625rem;
+  padding: 0 0.75rem;
+  border-radius: 0.375rem;
+  font-size: 0.625rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+.sg-save-row .region-btn:active { filter: brightness(0.92); }
+.sg-save-row .region-btn:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+.sg-save-row .region-btn svg { width: 0.8125rem; height: 0.8125rem; flex: none; }
+/* Icon-only and square: the copy glyph, swapped for a tick for a moment once
+   it worked. */
+.sg-save-row .btn-copy-summary { display: inline-grid; place-items: center; width: 1.625rem; padding: 0; }
+.btn-copy-summary svg { grid-area: 1 / 1; }
+.btn-copy-summary [data-lucide="check"], .btn-copy-summary.done [data-lucide="copy"] { display: none; }
+.btn-copy-summary.done [data-lucide="check"] { display: block; }
+.btn-copy-summary.busy { cursor: progress; }
 .btn-save-snapshot, .btn-load-snapshot {
   background: var(--accent);
   color: var(--accent-fg);
@@ -1974,8 +2218,117 @@ tr:hover td { background: rgba(255,255,255,.02); }
 }
 
 
-/* Price profile switcher — the header's tab strip, minus its push to the right */
-.tabs.price-profiles { margin-left: 0; }
+
+/* REGION ACCENT — the Products header, the buttons under its table and the
+   Prices dialog's header wear the active region's colour (--region-now, set
+   by syncRegionAccent). Until the saved state is read that is the colour last
+   shown here, or for a first visit Wuling's, the default region: keep this
+   value in step with rawLimitProfiles in recipes.json.
+   ::before is the fill; on a change .region-sweep wipes it in from the left
+   over the colour it replaces (--region-was, painted beneath), behind a
+   slanted leading edge, with ::after as the light band riding that edge.
+   The fills are solid, like the raw-limit preset buttons; both region colours
+   are light, so the labels on them go dark as theirs do.
+   .region-head is the element itself; .region-fill is the same thing as a
+   layer inside a .region-btn, clipped to the button's shape. */
+:root { --region-now: #07a7a7; }
+.region-head, .region-fill {
+  --sweep-slant: 1.25rem;
+  --sweep-band: 3rem;
+  background: var(--region-was, var(--region-now));
+}
+.region-head, .region-btn { position: relative; isolation: isolate; }
+.region-btn { background: transparent; color: #111111; }
+.region-fill {
+  --sweep-slant: 1rem;
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  overflow: hidden;
+  pointer-events: none;
+}
+.region-head::before, .region-head::after,
+.region-fill::before, .region-fill::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.region-head::before, .region-head::after { z-index: -1; }
+.region-head::before, .region-fill::before { background: var(--region-now); }
+.region-head::after, .region-fill::after {
+  background: color-mix(in srgb, var(--region-now) 45%, #ffffff);
+  opacity: 0;
+}
+/* A button's sweep runs across its whole row, not just the button: the fill
+   is stretched over the row (playRegionSweep measures it) for the sweep's
+   duration, so the wipe starts at the row's left edge and the button only
+   changes colour as the edge passes over it. */
+.region-fill.region-sweep::before, .region-fill.region-sweep::after {
+  left: var(--sweep-left, 0);
+  right: auto;
+  width: var(--sweep-width, 100%);
+}
+#page-main .ov-head.region-head .panel-title { color: #111111; font-weight: 700; }
+#page-main .ov-head.region-head .panel-title::before { background: #111111; }
+.region-line .panel-title::before { background: var(--region-now); }
+/* The dialog keeps its own header surface; the region is a line along its
+   bottom edge, standing in for the border. */
+.page.modal .mat-page-head.region-line {
+  border-bottom: 0;
+  padding-bottom: calc(0.625rem + 1px);
+  background: linear-gradient(var(--region-was, var(--region-now)), var(--region-was, var(--region-now))) bottom / 100% 2px no-repeat, var(--bg-raised);
+}
+.region-line::before, .region-line::after { top: auto; height: 2px; }
+.region-line::after { background: #ffffff; }
+.region-sweep::before { animation: region-wipe 0.7s cubic-bezier(0.3, 0, 0.15, 1); }
+.region-sweep::after  { animation: region-sheen 0.7s cubic-bezier(0.3, 0, 0.15, 1); }
+/* Both move one edge: its foot runs from -slant to 100% + band, its head
+   leads by the slant. The sheen is the band just behind that edge. */
+@keyframes region-wipe {
+  from { clip-path: polygon(0 0, 0 0, calc(0% - var(--sweep-slant)) 100%, 0 100%); }
+  to   { clip-path: polygon(0 0, calc(100% + var(--sweep-slant) + var(--sweep-band)) 0, calc(100% + var(--sweep-band)) 100%, 0 100%); }
+}
+@keyframes region-sheen {
+  from {
+    opacity: 1;
+    clip-path: polygon(calc(0% - var(--sweep-band)) 0, 0 0, calc(0% - var(--sweep-slant)) 100%, calc(0% - var(--sweep-slant) - var(--sweep-band)) 100%);
+  }
+  to {
+    opacity: 1;
+    clip-path: polygon(calc(100% + var(--sweep-slant)) 0, calc(100% + var(--sweep-slant) + var(--sweep-band)) 0, calc(100% + var(--sweep-band)) 100%, 100% 100%);
+  }
+}
+
+/* TOAST — one short status line, bottom right, above everything (dialogs
+   included). The edge bar takes the colour of the region it reports. */
+.toast {
+  position: fixed;
+  right: 1rem;
+  bottom: 3rem;
+  z-index: 300;
+  max-width: min(24rem, calc(100vw - 2rem));
+  padding: 0.5625rem 0.875rem 0.5625rem 0.75rem;
+  border: 1px solid var(--border2);
+  border-left: 3px solid var(--region, var(--accent));
+  background: #0c0c0e;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.6);
+  color: var(--text2);
+  font-size: 0.75rem;
+  line-height: 1.35;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  transform: translateY(0.5rem);
+  transition: opacity 0.2s ease, transform 0.2s ease, visibility 0.2s;
+}
+.toast b { color: var(--text); font-weight: 600; }
+.toast.show { opacity: 1; visibility: visible; transform: none; }
+@media (prefers-reduced-motion: reduce) {
+  .region-sweep::before, .region-sweep::after { animation: none; }
+  .toast { transition: none; }
+}
 #price-reset-btn:disabled { opacity: 0.4; cursor: default; filter: none; }
 
 #mat-config-list {
@@ -2788,10 +3141,10 @@ tr:hover td { background: rgba(255,255,255,.02); }
    flush side by side). */
 @media (pointer: coarse) {
   .tab, .top-btn, .open-calc-btn, .phase-btn, .icon-btn, .side-toggle, .tog-wrap, .ug-ctl, .ug-btn, .uv-seg button, .help-link,
-  .uv-caret, .uv-link, .raw-profile-btn, .btn-load-snapshot, .btn-save-snapshot { position: relative; }
+  .uv-caret, .uv-link, .region-pill, .btn-load-snapshot, .btn-save-snapshot { position: relative; }
   .tab::after, .top-btn::after, .open-calc-btn::after, .phase-btn::after, .uv-seg button::after,
   .icon-btn::after, .side-toggle::after, .tog-wrap::before, .ug-ctl::after, .ug-btn::after, .help-link::after,
-  .uv-caret::after, .uv-link::after, .raw-profile-btn::after, .btn-load-snapshot::after, .btn-save-snapshot::after {
+  .uv-caret::after, .uv-link::after, .region-pill::after, .btn-load-snapshot::after, .btn-save-snapshot::after {
     content: '';
     position: absolute;
     inset: -7px 0;
@@ -2799,7 +3152,7 @@ tr:hover td { background: rgba(255,255,255,.02); }
   .phase-btn::after { inset: -8px 0; }
   .icon-btn::after, .side-toggle::after, .ug-ctl::after, .uv-caret::after { inset: -6px; }
   .uv-link::after { inset: -4px -2px; }
-  .raw-profile-btn::after { inset: -4px 0; }
+  .region-pill::after { inset: -7px 0; }
   .btn-load-snapshot::after, .btn-save-snapshot::after { inset: -2px 0; }
   .help-link::after { inset: -10px; }
   .tog-wrap::before { inset: -9px -4px; }

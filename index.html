@@ -15,8 +15,17 @@
 <link rel="icon" type="image/webp" href="assets/logo.webp">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet">
+<!-- crossorigin: the summary's copy-as-image reads this sheet's rules to embed the font. -->
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet" crossorigin="anonymous">
 <link rel="stylesheet" href="endfield_calculator.css">
+<script>
+  // First paint in the region colour last shown here, before any data loads
+  // (see syncRegionAccent). A first visit keeps the stylesheet's default, Wuling.
+  try {
+    var regionColor = localStorage.getItem('epc_region_color');
+    if (/^#[0-9a-f]{3,8}$/i.test(regionColor)) document.documentElement.style.setProperty('--region-now', regionColor);
+  } catch (e) {}
+</script>
 <script src="https://unpkg.com/lucide@latest/dist/umd/lucide.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/sortablejs@1.15.6/Sortable.min.js"></script>
 <!-- HiGHS (WebAssembly LP solver). The script tag defines a global
@@ -46,6 +55,9 @@
     </button>
     <a href="./" class="logo-hex" style="text-decoration:none;"><img src="assets/logo.webp" alt="logo"></a>
     <a href="./" class="header-text" style="text-decoration:none;"><h1>Endfield Production Solver</h1></a>
+    <!-- The region the workspace is on: its outpost prices and raw limits. -->
+    <div class="region-toggle" id="nav-region-toggle" role="group" aria-label="Region"
+      title="Region: loads its outpost prices and its raw resource limits"></div>
     <!-- The workspace is the app; these open as dialogs over it. -->
     <nav class="top-actions" aria-label="Settings and saved productions">
       <button type="button" class="top-btn" data-tab="prices" onclick="switchTab('prices')" aria-haspopup="dialog"><i data-lucide="coins"></i><span>Prices</span></button>
@@ -112,7 +124,7 @@
       <div class="panel" id="panel-res">
         <div class="panel-head" onclick="togglePanel('panel-res')">
           <span class="panel-title">Raw Resource Limits</span>
-          <span class="raw-profile-btns" id="raw-profile-btns" onclick="event.stopPropagation()"></span>
+          <span class="raw-profile-tag" id="raw-profile-tag" hidden></span>
           <span class="pill" id="res-pill">0</span>
           <button class="collapse-btn" title="Collapse"><span class="chevron">▼</span></button>
         </div>
@@ -165,24 +177,6 @@
                 autocomplete="off" oninput="filterFacTypeSearch()" onfocus="filterFacTypeSearch()">
             </div>
           </div>
-          <div class="prod-options-row forge-eff-row">
-            <label class="prod-option-label" for="forge-eff"
-              title="Items the Forges of Luminance convert per Xiragen they burn, across your whole forge build. It depends on the layout: the marks are the best layouts for one 65 × 65 region. Above 6.25 the forges are Bipolar. If you're unsure, leave it at 10.">Forge Efficiency:</label>
-            <a class="help-link" href="https://hikarin-dev.github.io/forge-array-layouts/" target="_blank" rel="noopener"
-              aria-label="How forge layouts set this number (opens Forge Array Layouts). If you're unsure, leave it at 10."
-              title="How forge layouts set this number: see Forge Array Layouts. If you're unsure, leave it at 10."><i data-lucide="circle-help"></i></a>
-            <input type="range" id="forge-eff" class="forge-eff-range" list="forge-eff-marks"
-              oninput="onForgeEffInput(this)" onchange="setForgeEfficiency(this.value)"
-              aria-describedby="forge-eff-caption">
-            <datalist id="forge-eff-marks"></datalist>
-            <input type="number" id="forge-eff-num" class="num-input forge-eff-num" inputmode="decimal"
-              aria-label="Forge efficiency, items per Xiragen"
-              onchange="setForgeEfficiency(this.value, true)" onkeydown="if (event.key === 'Enter') this.blur()">
-            <div class="forge-eff-foot">
-              <span class="forge-eff-caption" id="forge-eff-caption"></span>
-              <span class="forge-eff-unit">items per Xiragen</span>
-            </div>
-          </div>
         </div>
       </div>
 
@@ -201,6 +195,52 @@
                   autocomplete="off" oninput="filterBatSearch()" onfocus="filterBatSearch()">
               </div>
             </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- ADVANCED SETTINGS — modelling choices most plans never need to touch. -->
+      <div class="panel" id="panel-adv">
+        <div class="panel-head" onclick="togglePanel('panel-adv')">
+          <span class="panel-title">Advanced Settings</span>
+          <button class="collapse-btn" title="Collapse"><span class="chevron">▼</span></button>
+        </div>
+        <div class="panel-body">
+          <div class="prod-options-row forge-eff-row">
+            <label class="prod-option-label" for="forge-eff"
+              title="Items the Forges of Luminance convert per Xiragen they burn, across your whole forge build. It depends on the layout: the marks are the best layouts for one 65 × 65 region. Above 6.25 the forges are Bipolar. If you're unsure, leave it at 10.">Forge Efficiency:</label>
+            <a class="help-link" href="https://hikarin-dev.github.io/forge-array-layouts/" target="_blank" rel="noopener"
+              aria-label="How forge layouts set this number (opens Forge Array Layouts). If you're unsure, leave it at 10."
+              title="How forge layouts set this number: see Forge Array Layouts. If you're unsure, leave it at 10."><i data-lucide="circle-help"></i></a>
+            <input type="range" id="forge-eff" class="forge-eff-range" list="forge-eff-marks"
+              oninput="onForgeEffInput(this)" onchange="setForgeEfficiency(this.value)"
+              aria-describedby="forge-eff-caption">
+            <datalist id="forge-eff-marks"></datalist>
+            <input type="number" id="forge-eff-num" class="num-input forge-eff-num" inputmode="decimal"
+              aria-label="Forge efficiency, items per Xiragen"
+              onchange="setForgeEfficiency(this.value, true)" onkeydown="if (event.key === 'Enter') this.blur()">
+            <div class="forge-eff-foot">
+              <span class="forge-eff-caption" id="forge-eff-caption"></span>
+              <span class="forge-eff-unit">items per Xiragen</span>
+            </div>
+          </div>
+          <div class="prod-options-row prod-options-combined">
+            <span class="prod-option-control">
+              <span class="prod-option-label" title="Take the Xiranite that Forges of the Sky make as given: a raw resource, Xiranite (Forge), limited by the Forge of the Sky facility limit, so the plan leaves out the Carbon and Clean Water chain that feeds them. Xiranite made any other way is unaffected.">Treat Xiranite from Forge as raw resource</span>
+              <label class="tog-wrap" onclick="event.stopPropagation()">
+                <input type="checkbox" class="tog-cb" id="xiranite-raw-toggle" aria-label="Treat Xiranite from Forge as raw resource" onchange="handleXiraniteRawToggle()">
+                <span class="tog-track"></span>
+              </label>
+            </span>
+          </div>
+          <div class="prod-options-row prod-options-combined">
+            <span class="prod-option-control">
+              <span class="prod-option-label" title="When an item is made several ways, Tree, Graph and Cost give each product its own source of it where they can, largest user first, instead of charging every product the same blend of all of them. The plan itself does not change: same buildings, same totals.">Defrag sources</span>
+              <label class="tog-wrap" onclick="event.stopPropagation()">
+                <input type="checkbox" class="tog-cb" id="defrag-toggle" aria-label="Defrag sources" onchange="handleDefragToggle()">
+                <span class="tog-track"></span>
+              </label>
+            </span>
           </div>
         </div>
       </div>
@@ -247,16 +287,43 @@
            table by renderSummaryTable. -->
       <div class="ws-pane ws-overview" id="ws-summary" hidden>
         <section class="ov-area ov-a-products ov-sec">
-          <header class="ov-head"><span class="panel-title">Products</span></header>
+          <header class="ov-head region-head"><span class="panel-title">Products</span></header>
           <div class="result-table-wrap summary-wrap production-summary-wrap">
             <div id="summary-body" class="sum-grid-scroll"><div class="empty-state">No products added yet</div></div>
+            <div class="sg-save-row" id="summary-actions" hidden>
+              <button type="button" class="btn-save-snapshot btn-copy-summary region-btn" onclick="copySummaryImage(this)"
+                title="Copy the production summary as an image" aria-label="Copy the production summary as an image">
+                <span class="region-fill" aria-hidden="true"></span><i data-lucide="copy"></i><i data-lucide="check"></i>
+              </button>
+              <button type="button" class="btn-save-snapshot region-btn" onclick="saveSnapshot()"><span class="region-fill" aria-hidden="true"></span><i data-lucide="bookmark"></i>Save Production</button>
+            </div>
           </div>
         </section>
+        <!-- Each pane folds away to the right into a narrow rail (toggleOvPane).
+             Its whole header is the handle (wired in usage_views.js); the
+             button is the same control for the keyboard, and the whole rail
+             once folded. -->
         <div class="ov-area ov-a-col">
-          <div class="ov-a-raw" id="ov-raw"></div>
-          <div class="ov-a-side" id="ov-side"></div>
+          <div class="ov-pane ov-pane-rail" id="ov-pane-raw">
+            <button type="button" class="ov-pane-btn" onclick="toggleOvPane('raw')" aria-controls="ov-raw" aria-expanded="true">
+              <span class="chevron" aria-hidden="true">▼</span><span class="ov-rail-label">Raw materials</span>
+            </button>
+            <div class="ov-a-raw" id="ov-raw"></div>
+          </div>
+          <div class="ov-pane ov-pane-rail" id="ov-pane-side">
+            <button type="button" class="ov-pane-btn" onclick="toggleOvPane('side')" aria-controls="ov-side" aria-expanded="true">
+              <span class="chevron" aria-hidden="true">▼</span><span class="ov-rail-label">Balance</span>
+            </button>
+            <div class="ov-a-side" id="ov-side"></div>
+          </div>
         </div>
-        <div class="ov-area ov-a-bld" id="ov-bld"></div>
+        <!-- Buildings folds upward to its header bar; the header is the handle. -->
+        <div class="ov-area ov-a-bld ov-pane ov-pane-bar" id="ov-pane-bld">
+          <button type="button" class="ov-pane-btn" onclick="toggleOvPane('bld')" aria-controls="ov-bld" aria-expanded="true">
+            <span class="chevron" aria-hidden="true">▼</span>
+          </button>
+          <div id="ov-bld"></div>
+        </div>
       </div>
       <div id="usage-view" class="ws-pane usage-view" hidden></div>
     </main>
@@ -280,11 +347,12 @@
 
   <div id="page-prices" class="page modal" role="dialog" aria-modal="true" aria-labelledby="prices-title" onclick="if (event.target === this) switchTab('main')">
     <main class="body-area standalone materials-area">
-      <div class="mat-page-head">
+      <div class="mat-page-head region-head region-line">
         <span class="panel-title" id="prices-title">Item Prices</span>
         <span class="page-head-hint">Set sell price per item — used by the LP objective</span>
         <div class="price-actions">
-          <div id="price-profile-tabs" class="tabs price-profiles" title="Outpost price profile — each keeps its own edits"></div>
+          <div id="price-profile-tabs" class="region-toggle" role="group" aria-label="Outpost price profile"
+            title="Outpost price profile — each keeps its own edits"></div>
           <div class="mat-search-wrap">
             <input type="text" id="price-search-input" class="mat-search-input" placeholder="Add an item to price…"
               autocomplete="off" oninput="filterPriceSearch()" onfocus="filterPriceSearch()">
