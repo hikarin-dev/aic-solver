@@ -912,7 +912,19 @@ function uvBindTree(wrap, model) {
   const tree = wrap.querySelector('.uv-tree');
   // A click on a row's name (arrow, icon, label) opens or closes it; a click
   // anywhere else on the row pins its trace, and again releases it.
+  // Pinning and letting go are two clicks on the same row, often quick ones,
+  // and a quick second click is a double click, which would select the word
+  // under it. So a repeated press selects nothing, and what tells a click
+  // from a drag to select text is how far the pointer moved, not whether
+  // anything ended up selected.
+  let pressedAt = null;
+  tree.addEventListener('mousedown', e => {
+    pressedAt = [e.clientX, e.clientY];
+    if (e.detail > 1) e.preventDefault();
+  });
   tree.addEventListener('click', e => {
+    const dragged = !!pressedAt && Math.hypot(e.clientX - pressedAt[0], e.clientY - pressedAt[1]) > 4;
+    pressedAt = null;
     const row = e.target.closest('.uv-trow:not(.head)');
     if (!row) return;
     const rowKey = row.dataset.key;
@@ -923,7 +935,7 @@ function uvBindTree(wrap, model) {
       wrap.querySelector(`.uv-trow[data-key="${CSS.escape(rowKey)}"] button.uv-toggle`)?.focus();
       return;
     }
-    if (String(window.getSelection?.() || '')) return;   // a drag to select text, not a click
+    if (dragged) return;   // a drag to select text, not a click
     _uvTree.fac = null;
     _uvTree.pinKey = _uvTree.pinKey === rowKey ? null : rowKey;
     uvTreeFocus(rowKey);
