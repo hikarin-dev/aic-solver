@@ -10596,7 +10596,8 @@
       "outputs": [
         {
           "itemId": "item_gas_copper_bright_clear",
-          "amount": 2.0
+          "amount": 1.0,
+          "chance": 0.5
         },
         {
           "itemId": "item_gas_copper_bright_turbid",
