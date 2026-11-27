@@ -288,25 +288,42 @@ writes the averages into the assets:
   in its area at the tier's `transChance` (`FactoryFormationTransTable`). A
   belt carries one item per tile, so a full area holds 25 items and makes at
   most 25 × 6 = **150 rolls/min**, however the belts run through it; elevation
-  adds nothing. The rows are rebuilt as one recipe set per forge, where **one
-  facility unit is one forge**:
+  adds nothing.
+
+  What a forge converts therefore depends on the **layout** (which projections
+  stack, which poles land on nothing), and the best layout depends on the
+  build's size; exact layout solves for one 65 × 65 region are published at
+  [forge-array-layouts](https://github.com/hikarin-dev/forge-array-layouts).
+  Modelling layouts in the LP would need integer layout counts and a
+  non-convex Xiragen cost, for a few percent of Xiragen. So the solver takes
+  one setting instead, the **forge efficiency** `η`: items converted per
+  Xiragen across the whole build (Facility Limits panel slider and number box,
+  URL `fe=`, default 10). Each product has **one** recipe, where one facility
+  unit is one forge:
 
   ```text
   per forge, per minute:
-    in   150 × chance / projections_per_array × projections_per_forge   source item
-    in   consumeRate (6) Xiragen
-    out  150 × chance / projections_per_array × projections_per_forge   infused item
-  projections_per_array = tier (2 × tier for an E-Array)
-  projections_per_forge = 1 (Forge of Luminance) or 2 (Bipolar)
+    in   6 × η × factor   source item
+    in   6                Xiragen (consumeRate)
+    out  6 × η × factor   infused item
+  factor = 1 for L/T arrays, 0.8 for E-Arrays
   ```
 
-  That is 30/min per projection at L/T T1–T3 and E T1–T2, and 37.5 at L/T T4,
-  so the LP prefers full T4 stacks and, with no facility limit, Bipolar forges
-  (twice the output for the same Xiragen). The Forge keeps the dump's recipe
-  ids; the Bipolar copies are appended as `<id>_bipolar`. Failures are assumed
-  recycled (looped back or used elsewhere), so the recipe nets `p → p` rather
-  than `1 → p`. Xiragen is charged on fractional load like the transmuter
-  catalyst, and a Bipolar's two poles may run different recipes.
+  `factor` comes from the dump: an E-Array's best stack (E T2, 80%) uses as
+  many projections as an L/T T4 (100%). `syncForgeEfficiency()`
+  (endfield_calculator.js) rewrites the amounts from `η` before every graph
+  build, and moves the recipes to single Forges at `η ≤ 6.25`, where a Bipolar
+  has no advantage. The range and presets are `recipes.json → forgeEfficiency`:
+  5.00 (1–3 single forges), 6.25 (single-forge plus shapes), 9.66 (dense
+  Bipolar grid), 11.88 (three Bipolar diagonals), 12.08 (one Bipolar
+  diagonal). Failures are assumed recycled, so the recipe nets `p → p`, and
+  Xiragen is charged on fractional load like the transmuter catalyst.
+
+  The per-tier recipe ids of earlier data (`formation_*_2.._4` and the
+  `<id>_bipolar` copies) remain in `recipes.json` as **retired stubs**
+  (`retired: true`, `replacedBy`, no inputs or outputs) so share-link recipe
+  indices do not shift. The app keeps them out of the graph and the Recipes
+  tab, and repoints old pins to `replacedBy`.
 
 ### Time-share facilities (the repurposed `integerOnly` flag)
 

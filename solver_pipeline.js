@@ -2831,6 +2831,9 @@ async function runSolver(inPlace = false, pinAll = false) {
   if (box) box.innerHTML = '';
   if (!production.length) { logS('No production items.', 'err'); return; }
   if (!isHighsReady()) { _pendingSolve = { inPlace, pinAll }; return; }
+  // Forge recipes follow the forge-efficiency setting (endfield_calculator.js);
+  // bring them up to date before any graph is built from them.
+  if (typeof syncForgeEfficiency === 'function') syncForgeEfficiency();
 
   // ─── Phase 1: Build graph ────────────────────────────────────────────
   // Collect all production item IDs (deduped) and any user recipe overrides,
