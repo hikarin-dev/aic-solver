@@ -326,7 +326,9 @@ function clampForgeEff(v) {
 // the forges come from the layout block.
 function syncForgeEfficiency() {
   const layout = forgeLayoutMode && forgeLayoutsAvailable();
-  const key = layout ? `layout:${forgeRegions}:${forgeWholeFuel ? 'whole' : 'pwm'}` : forgeEfficiency;
+  const key = layout
+    ? `layout:${forgeRegions}:${forgeWholeFuel ? 'whole' : 'pwm'}:${forgeWholeFuel && forgePureAreas ? 'pure' : 'shared'}`
+    : forgeEfficiency;
   if (_appliedForgeEff === key) return false;
   const multi = forgeEfficiency > FORGE_EFF.singleMax;
   const rolls = window.RECIPES_DB?.forgeArrays?.rollsPerArea || 150;
@@ -1155,6 +1157,7 @@ function handleAutoSolveToggle() {
   clearTimeout(_settleTimer);
   if (typeof cancelScheduledSolverWork === 'function') cancelScheduledSolverWork();
   saveState();
+  if (typeof renderSolveProblem === 'function') renderSolveProblem();
   if (autoSolveOn()) scheduleControlSolve(false);
   else renderProducts();
 }
@@ -2175,8 +2178,14 @@ function renderForgeLayoutControls() {
   if (regions && document.activeElement !== regions) regions.value = forgeRegions;
   const whole = document.getElementById('forge-whole-fuel-toggle');
   if (whole) whole.checked = forgeWholeFuel;
+  // One item per area counts whole areas at full feed. Under PWM every area
+  // slows with its forge's duty, so it needs Whole Xiragen.
   const pure = document.getElementById('forge-pure-toggle');
-  if (pure) pure.checked = forgePureAreas;
+  if (pure) {
+    pure.checked = forgePureAreas && forgeWholeFuel;
+    pure.disabled = !forgeWholeFuel;
+    pure.closest('.forge-pure')?.classList.toggle('is-off', !forgeWholeFuel);
+  }
   document.querySelector('.forge-eff-row')?.classList.toggle('is-off', forgeLayoutMode);
   ['forge-eff', 'forge-eff-num'].forEach(id => {
     const el = document.getElementById(id);
@@ -2204,11 +2213,10 @@ function handleForgeWholeFuelToggle() {
   forgeWholeFuel = !!document.getElementById('forge-whole-fuel-toggle')?.checked;
   _forgeSettingChanged();
 }
-// Only the Forge Plan's area layout changes, so no re-solve.
+// A solver constraint (whole areas per item), so it re-solves.
 function handleForgePureToggle() {
   forgePureAreas = !!document.getElementById('forge-pure-toggle')?.checked;
-  saveStateNow();
-  refreshForgePlanIfOpen();
+  _forgeSettingChanged();
 }
 function setForgeRegions(v) {
   const n = clampForgeRegions(v);

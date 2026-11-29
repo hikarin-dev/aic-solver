@@ -1375,6 +1375,8 @@ header.top-nav > .region-toggle + .top-actions { margin-left: 0; }
 /* Layout mode sets forge efficiency itself; the slider row dims. */
 .forge-eff-row.is-off .forge-eff-range,
 .forge-eff-row.is-off .forge-eff-num { opacity: 0.4; cursor: not-allowed; }
+.forge-pure.is-off { opacity: 0.4; }
+.forge-pure.is-off .tog-wrap { cursor: not-allowed; }
 
 /* Plan forge layouts: switch, then (when on) regions and the plan button. */
 .forge-layout-row { flex-wrap: wrap; row-gap: 0.375rem; }
@@ -1907,24 +1909,55 @@ tr:hover td { background: rgba(255,255,255,.02); }
 .badge-fac    { background: rgba(122,158,192,.1); color: var(--facility); border: 1px solid rgba(122,158,192,.2); font-size: 0.5625rem; }
 
 
-/* SOLVER LOG */
+/* SOLVER LOG — the last section of the sidebar box, pinned to its bottom.
+   A fixed height whatever it holds (and shown even when empty), so a solve
+   writing more or fewer lines never changes the sidebar's height under the
+   reader; longer runs scroll inside it. */
 #solver-log {
-  /* last section of the sidebar box, pinned to its bottom */
   margin-top: auto;
+  height: 6.5rem;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  gap: 0.125rem;
   border-top: 1px solid var(--border);
   background: #111113;
-  font-family: 'Courier New', Courier, monospace;
-  font-size: 0.625rem;
-  color: var(--text3);
-  padding: 0.375rem 0.5rem;
-  overflow-y: visible;
-  line-height: 1.7;
+  font-size: 0.6875rem;
+  line-height: 1.45;
+  color: var(--text2);
+  padding: 0.4375rem 0.625rem;
 }
-#solver-log:empty { display: none; }
+#solver-log:empty::before { content: 'Solver messages show here.'; color: var(--text3); }
+#solver-log.log-flash { animation: log-flash 1.2s ease-out; }
+@keyframes log-flash { from { background: rgba(248, 113, 113, 0.18); } to { background: #111113; } }
+.log-line { display: flex; align-items: baseline; gap: 0.5rem; }
+.log-time { flex: none; font-size: 0.625rem; color: var(--text3); font-variant-numeric: tabular-nums; }
+.log-msg { min-width: 0; }
+.log-ok .log-msg   { color: var(--positive); }
+.log-warn .log-msg { color: var(--locked); }
+.log-err .log-msg  { color: var(--danger); }
 
-.log-ok   { color: var(--positive); }
-.log-warn { color: var(--locked); }
-.log-err  { color: var(--danger); }
+/* Beside Auto-solve: the last automatic solve failed (see setSolveProblem). */
+.solve-warn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-left: auto;
+  margin-right: 0.375rem;
+  padding: 0.125rem;
+  border: 0;
+  border-radius: 0.25rem;
+  background: none;
+  color: var(--danger);
+  cursor: pointer;
+}
+.solve-warn[hidden] { display: none; }
+.solve-warn[hidden] + .tog-wrap { margin-left: auto; }
+.solve-warn:hover, .solve-warn:focus-visible { background: rgba(248, 113, 113, 0.14); outline: none; }
+.solve-warn.is-warn { color: var(--locked); }
+.solve-warn.is-warn:hover, .solve-warn.is-warn:focus-visible { background: rgba(196, 154, 108, 0.16); }
+.solve-warn svg { width: 0.875rem; height: 0.875rem; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
 
 /* SOLVER SETTINGS */
 .solver-bar {

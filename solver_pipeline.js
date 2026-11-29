@@ -798,6 +798,13 @@ function forgeWholeFuelOn() {
   return typeof forgeWholeFuel !== 'undefined' && !!forgeWholeFuel;
 }
 
+// One item per area, as a solver constraint. Whole fuel only: under PWM an
+// area's rate scales with the duty, and whole areas times a free duty is not
+// linear.
+function forgePureOn() {
+  return forgeWholeFuelOn() && typeof forgePureAreas !== 'undefined' && !!forgePureAreas;
+}
+
 function forgeLayoutModeOn() {
   return typeof forgeLayoutMode !== 'undefined' && !!forgeLayoutMode
     && !!window.FORGE_LAYOUTS?.layouts?.length && !!window.RECIPES_DB?.forgeArrays;
@@ -883,7 +890,73 @@ function _addForgeLayoutBlock(constraints, variables, generals, recipeList, { pi
     });
     desc.layouts.push({ k, lay, fid, n, u, tiers, fuel });
   });
+  if (!pinAll && forgePureOn()) _addForgePurity(desc, constraints, variables, generals, recipeList, arrays, rolls);
   return desc;
+}
+
+/* One item per area. The block above lets a tier's area time split freely
+   between array types and products, which a build cannot do. Here each forge
+   recipe instead takes, per projection count t:
+
+     f ∈ ℤ≥0    areas of its own at full feed
+     s ∈ {0,1}  one remainder area, y ≤ s of it fed
+     m ∈ [0,1)  its remainder on a shared area — 100 % arrays only, where
+                nothing comes back unconverted to sort out
+
+     recipe output   = Σ_t rate(a,t) · (f + y + m)
+     type a on t     = Σ_k c_k,t,a          (ties the layouts' split to it)
+     areas on t      Σ (f + s) + Σ_a mixed_t,a ≤ Σ_k count_k,t · n_k
+
+   With whole fuel an area's rate does not depend on which layout it is in,
+   so areas pool by projection count across layouts: the integers stay per
+   recipe and tier, not per layout. */
+function _addForgePurity(desc, constraints, variables, generals, recipeList, arrays, rolls) {
+  const projs = new Map();   // t → { areas: [[n, count]], c: { typeId: [cVar] } }
+  desc.layouts.forEach(L => L.tiers.forEach(t => {
+    if (!projs.has(t.proj)) projs.set(t.proj, { areas: [], c: {} });
+    const P = projs.get(t.proj);
+    P.areas.push([L.n, t.count]);
+    Object.entries(t.cVars).forEach(([id, c]) => (P.c[id] ||= []).push(c.name));
+  }));
+  projs.forEach((P, proj) => {
+    const area = `fz_pa_${proj}`;
+    constraints[area] = { max: 0 };
+    P.areas.forEach(([n, count]) => { variables[n][area] = (variables[n][area] || 0) - count; });
+    desc.types.forEach(id => {
+      const rate = forgeAreaRate(arrays.types[id], proj, rolls);
+      if (!(rate > 0) || !P.c[id]) return;
+      const link = `fz_pt_${proj}_${id}`;
+      constraints[link] = { equal: 0 };
+      P.c[id].forEach(c => { variables[c][link] = -1; });
+      let mixRow = null;
+      if (rate >= rolls - 1e-9) {
+        mixRow = `fz_pmm_${proj}_${id}`;
+        constraints[mixRow] = { max: 0 };
+        variables[`fz_pmx_${proj}_${id}`] = { [mixRow]: -1, [area]: 1 };
+        generals.push(`fz_pmx_${proj}_${id}`);
+      }
+      desc.byType.get(id).forEach(ri => {
+        const out = `fz_po_${ri}`;
+        if (!constraints[out]) {
+          const r = recipeList[ri];
+          constraints[out] = { equal: 0 };
+          variables[`x_${ri}`][out] = calcRate(r.outputs[0].amount, r.craftingTime);
+        }
+        const tag = `${ri}_${proj}`;
+        const makes = { [out]: -rate, [link]: rate };
+        constraints[`fz_psy_${tag}`] = { max: 0 };
+        constraints[`fz_ps1_${tag}`] = { max: 1 };
+        variables[`fz_pf_${tag}`] = { ...makes, [area]: 1 };
+        variables[`fz_ps_${tag}`] = { [area]: 1, [`fz_psy_${tag}`]: -1, [`fz_ps1_${tag}`]: 1 };
+        variables[`fz_py_${tag}`] = { ...makes, [`fz_psy_${tag}`]: 1 };
+        generals.push(`fz_pf_${tag}`, `fz_ps_${tag}`);
+        if (mixRow) {
+          constraints[`fz_pmb_${tag}`] = { max: 1 };
+          variables[`fz_pm_${tag}`] = { ...makes, [mixRow]: 1, [`fz_pmb_${tag}`]: 1 };
+        }
+      });
+    });
+  });
 }
 
 // Read the solved layout plan, and attach each forge product's share of the
@@ -1097,16 +1170,20 @@ function _fixForgeCopies(model, others, ks, copies) {
 
 async function solveForgeAware(model, solveFn = solveLPAsync, { reuse = null } = {}) {
   const layoutInts = (model.generals || []).filter(g => g.startsWith('fz_n_'));
-  if (!layoutInts.length) return solveFn(model);
+  if (!layoutInts.length) return _solveForgePure(model, solveFn);
   const others = model.generals.filter(g => !g.startsWith('fz_n_'));
   const ks = layoutInts.map(g => +g.slice(5));
   if (reuse?.size) {
-    const kept = await solveFn(_fixForgeCopies(model, others, ks, reuse));
+    // A drag frame is a preview: one-item-per-area stays relaxed until the
+    // settled solve.
+    const kept = await solveFn(_fixForgeCopies(model, others.filter(g => !g.startsWith('fz_p')), ks, reuse));
     const saturated = ks.some(k => (reuse.get(k) || 0) > 0
       && (Number(kept?.[`fz_u_${k}`]) || 0) >= (reuse.get(k) || 0) - 1e-6);
     if (kept?.feasible && !saturated) return kept;
   }
-  const relaxed = await solveFn({ ...model, generals: others });
+  // One-item-per-area integers (fz_p*) relax with the copies; the pick and
+  // the fixed re-solve bring them back.
+  const relaxed = await solveFn({ ...model, generals: others.filter(g => !g.startsWith('fz_p')) });
   if (!relaxed?.feasible) return relaxed;
   const duty = k => Number(relaxed[`fz_u_${k}`]) || 0;
   const ceil = new Map(ks.map(k => [k, Math.ceil(duty(k) - 1e-6)]));
@@ -1128,10 +1205,110 @@ async function solveForgeAware(model, solveFn = solveLPAsync, { reuse = null } =
   }
   const pick = await _pickForgeCopies(model, relaxed, ks, solveFn);
   if (pick) {
-    const result = await solveFn(_fixForgeCopies(model, others, ks, pick));
+    const result = await _solveForgePure(_fixForgeCopies(model, others, ks, pick), solveFn);
     if (result?.feasible) return result;
   }
   return solveFn(model);
+}
+
+/* One item per area with the copies fixed. Its integers (fz_p*) only bind
+   through the forge rates, and the solve with them relaxed is a bound that
+   whole areas usually meet: HiGHS reaches that bound in tens of ms but takes
+   hundreds more to find whole areas for it. So solve relaxed, check the
+   rates on whole areas in a small model, and solve exactly only when they
+   do not fit. */
+async function _solveForgePure(model, solveFn) {
+  const generals = model.generals || [];
+  if (!generals.some(g => g.startsWith('fz_p'))) return solveFn(model);
+  const loose = await solveFn({ ...model, generals: generals.filter(g => !g.startsWith('fz_p')) });
+  if (loose?.feasible && await _forgePureFits(model, loose, solveFn)) return loose;
+  return solveFn(model);
+}
+
+// Do `result`'s forge recipe rates fit whole areas on its copies? The
+// one-item-per-area block alone, with the rates and area counts as numbers.
+// Tiers are left free (fz_pt dropped): the layouts' split follows the areas.
+async function _forgePureFits(model, result, solveFn) {
+  const constraints = {}, variables = {}, generals = [];
+  const val = name => Number(result[name]) || 0;
+  const cap = {}, need = {};
+  Object.entries(model.variables).forEach(([name, coefs]) => {
+    Object.entries(coefs).forEach(([row, coef]) => {
+      if (row.startsWith('fz_pa_') && name.startsWith('fz_n_')) cap[row] = (cap[row] || 0) - coef * Math.round(val(name));
+      else if (row.startsWith('fz_po_') && !name.startsWith('fz_')) need[row] = (need[row] || 0) + coef * val(name);
+    });
+  });
+  Object.entries(cap).forEach(([row, n]) => { constraints[row] = { max: n }; });
+  Object.entries(need).forEach(([row, q]) => {
+    const tol = Math.max(1e-4, Math.abs(q) * 1e-6);
+    constraints[`need_${row}`] = { min: Math.max(0, q - tol) };
+    constraints[`needx_${row}`] = { max: q + tol };
+  });
+  const keep = row => row.startsWith('fz_p') && !row.startsWith('fz_po_') && !row.startsWith('fz_pt_') && !row.startsWith('fz_pa_');
+  Object.entries(model.variables).forEach(([name, coefs]) => {
+    if (!name.startsWith('fz_p')) return;
+    const v = {};
+    Object.entries(coefs).forEach(([row, coef]) => {
+      if (row.startsWith('fz_pa_') && constraints[row]) v[row] = coef;
+      else if (keep(row)) { v[row] = coef; constraints[row] ||= model.constraints[row]; }
+      else if (row.startsWith('fz_po_') && constraints[`need_${row}`]) {
+        v[`need_${row}`] = -coef;
+        v[`needx_${row}`] = -coef;
+      }
+    });
+    variables[name] = v;
+    if ((model.generals || []).includes(name)) generals.push(name);
+  });
+  _addForgeRemainderCuts(constraints, variables, generals);
+  const r = await solveFn({ optimize: 'none', opType: 'min', constraints, variables, generals });
+  return !!r?.feasible;
+}
+
+/* The rates an array type makes per area are all multiples of one step
+   (L and T: 30, 60, 90, 150; E: 60, 120), so a recipe needing a rate off
+   that step has a remainder: a partial area, or a share of a mixed one.
+   Saying so (Σ partial + Σ mixed-use ≥ 1) is a cut the relaxation lacks; it
+   takes the copy pick from ~700 ms to ~180 ms. Needs `need_fz_po_<ri>` rows
+   holding each recipe's rate as a lower bound. */
+function _addForgeRemainderCuts(constraints, variables, generals) {
+  const gcd = (a, b) => {
+    a = Math.round(a * 1000); b = Math.round(b * 1000);
+    while (b) [a, b] = [b, a % b];
+    return a / 1000;
+  };
+  const byRecipe = {};
+  Object.keys(variables).forEach(name => {
+    const m = name.match(/^fz_pf_(\d+)_(\d+)$/);
+    if (m) (byRecipe[m[1]] ||= []).push(m[2]);
+  });
+  Object.entries(byRecipe).forEach(([ri, projs]) => {
+    const row = `need_fz_po_${ri}`;
+    if (!constraints[row]) return;
+    const needRate = constraints[row].min;
+    const step = projs.map(t => variables[`fz_pf_${ri}_${t}`][row]).reduce(gcd);
+    if (!(step > 0)) return;
+    const rem = needRate - step * Math.floor(needRate / step + 1e-9);
+    if (!(rem > 1e-4 && step - rem > 1e-4)) return;
+    const cut = `fz_pcut_${ri}`;
+    constraints[cut] = { min: 1 };
+    projs.forEach(t => {
+      const tag = `${ri}_${t}`;
+      variables[`fz_ps_${tag}`][cut] = 1;
+      const m = variables[`fz_pm_${tag}`];
+      if (!m) return;
+      // Using a mixed area at all needs one to exist: q ≥ m, mixed ≥ q.
+      const mixRow = Object.keys(m).find(r => r.startsWith('fz_pmm_'));
+      const mx = `fz_pmx_${mixRow.slice(7)}`;
+      const q = `fz_pq_${tag}`;
+      constraints[`fz_pqm_${tag}`] = { max: 0 };
+      constraints[`fz_pqx_${tag}`] = { max: 0 };
+      constraints[`fz_pq1_${tag}`] = { max: 1 };
+      m[`fz_pqm_${tag}`] = 1;
+      variables[mx][`fz_pqx_${tag}`] = -1;
+      variables[q] = { [`fz_pqm_${tag}`]: -1, [`fz_pqx_${tag}`]: 1, [`fz_pq1_${tag}`]: 1, [cut]: 1 };
+      generals.push(q);
+    });
+  });
 }
 
 // Rows other than fz_link that whole copies are charged to (region space,
@@ -1148,38 +1325,62 @@ function _forgeCopiesFit(model, copies) {
 }
 
 // Step 3: whole copies delivering the relaxed solve's conversions per array
-// type for the least fuel, within region space and forge caps.
+// type for the least fuel, within region space and forge caps. With one item
+// per area on, they must also deliver each forge recipe's rate on whole areas
+// (the fz_p* block, its recipe rows turned into needs like the types').
 async function _pickForgeCopies(model, relaxed, ks, solveFn = solveLPAsync) {
   const constraints = {};
   const variables = {};
   const generals = [];
   const keepRow = row => row.startsWith('fz_link_') || row.startsWith('fz_t_')
-    || row === 'fz_region' || (row.startsWith('fac_') && model.constraints[row]);
-  // Conversions each array type delivered in the relaxed solve.
+    || row === 'fz_region' || (row.startsWith('fac_') && model.constraints[row])
+    || (row.startsWith('fz_p') && !row.startsWith('fz_po_'));
+  const needRow = row => row.startsWith('fz_cap_') || row.startsWith('fz_po_');
+  // Conversions each array type, and each forge recipe, delivered in the
+  // relaxed solve.
   const need = {};
   Object.entries(model.variables).forEach(([name, coefs]) => {
     if (name.startsWith('fz_')) return;
     Object.entries(coefs).forEach(([row, coef]) => {
-      if (row.startsWith('fz_cap_') && coef > 0) need[row] = (need[row] || 0) + coef * (Number(relaxed[name]) || 0);
+      if (needRow(row) && coef > 0) need[row] = (need[row] || 0) + coef * (Number(relaxed[name]) || 0);
     });
   });
   Object.entries(need).forEach(([row, q]) => { constraints[`need_${row}`] = { min: Math.max(0, q - 1e-6) }; });
-  Object.entries(model.variables).forEach(([name, coefs]) => {
-    const m = name.match(/^fz_(n|u|c)_(\d+)/);
-    if (!m || !ks.includes(+m[2])) return;
+  const take = (coefs, onFuel) => {
     const v = {};
     Object.entries(coefs).forEach(([row, coef]) => {
       if (keepRow(row)) { v[row] = coef; if (!constraints[row]) constraints[row] = model.constraints[row]; }
-      else if (row.startsWith('fz_cap_') && constraints[`need_${row}`]) v[`need_${row}`] = -coef;
-      else if (m[1] !== 'c' && row.startsWith('bal_') && coef < 0) v.fuel = (v.fuel || 0) - coef;
+      else if (needRow(row) && constraints[`need_${row}`]) v[`need_${row}`] = -coef;
+      else if (onFuel && row.startsWith('bal_') && coef < 0) v.fuel = (v.fuel || 0) - coef;
     });
+    return v;
+  };
+  Object.entries(model.variables).forEach(([name, coefs]) => {
+    if (name.startsWith('fz_p')) {
+      variables[name] = take(coefs, false);
+      if ((model.generals || []).includes(name)) generals.push(name);
+      return;
+    }
+    const m = name.match(/^fz_(n|u|c)_(\d+)/);
+    if (!m || !ks.includes(+m[2])) return;
+    const v = take(coefs, m[1] !== 'c');
     if (m[1] === 'n') { v.fuel = (v.fuel || 0) + 1e-3 * (coefs.facc || 0); generals.push(name); }
     variables[name] = v;
   });
-  const r = await solveFn({ optimize: 'fuel', opType: 'min', constraints, variables, generals });
+  _addForgeRemainderCuts(constraints, variables, generals);
+  // The Metastorage scan re-runs the main solve, usually with the same forge
+  // needs: reuse a pick made for an identical model.
+  const pickModel = { optimize: 'fuel', opType: 'min', constraints, variables, generals };
+  const key = JSON.stringify(pickModel);
+  if (_forgePickMemo.has(key)) return new Map(_forgePickMemo.get(key));
+  const r = await solveFn(pickModel);
   if (!r?.feasible) return null;
-  return new Map(ks.map(k => [k, Math.round(Number(r[`fz_n_${k}`]) || 0)]));
+  const pick = new Map(ks.map(k => [k, Math.round(Number(r[`fz_n_${k}`]) || 0)]));
+  _forgePickMemo.set(key, [...pick]);
+  if (_forgePickMemo.size > 8) _forgePickMemo.delete(_forgePickMemo.keys().next().value);
+  return pick;
 }
+const _forgePickMemo = new Map();
 
 // solveMaxForItem: public entry point for per-item max rate.
 // Checks _maxCache first; falls back to solveItemMax (or a simple facility-
@@ -3168,15 +3369,52 @@ let _dragging = false;
      Phase 6 — Apply: snap residuals, write p.rate, render
 ═══════════════════════════════════════════════ */
 
-// logS: append a line to the solver-log box with a HH:MM:SS timestamp.
-// type is an optional CSS class suffix ('ok', 'err', '').
-function logS(msg, type = '') {
+// logS: append a line to the solver log, a fixed-height box at the foot of
+// the sidebar. type: 'ok' | 'err' | 'warn' | '' (plain). `detail` is the
+// hover text, for numbers that matter to us more than to players (timings).
+// A solve marks the box for reset rather than clearing it, so the last run's
+// lines stay until the new run has something to say: no blank flash.
+function logS(msg, type = '', detail = '') {
   const box = document.getElementById('solver-log');
   if (!box) return;
+  if (box.dataset.reset) { box.textContent = ''; delete box.dataset.reset; }
   const d = document.createElement('div');
-  d.className = type ? 'log-' + type : '';
-  d.textContent = `[${new Date().toLocaleTimeString()}] ${msg}`;
+  d.className = 'log-line' + (type ? ' log-' + type : '');
+  if (detail) d.title = detail;
+  const time = document.createElement('span');
+  time.className = 'log-time';
+  time.textContent = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false });
+  const text = document.createElement('span');
+  text.className = 'log-msg';
+  text.textContent = msg;
+  d.append(time, text);
   box.appendChild(d); box.scrollTop = box.scrollHeight;
+}
+
+// The warning beside Auto-solve: a failed solve otherwise only shows in the
+// log at the sidebar's foot, out of sight. Shown while Auto-solve is on.
+// level: 'err' (no plan: infeasible, over a limit, solver error) or 'warn'
+// (a plan, but short of what was asked).
+let _solveProblem = null;
+function setSolveProblem(msg, level = 'err') {
+  _solveProblem = msg ? { msg, level } : null;
+  renderSolveProblem();
+}
+function renderSolveProblem() {
+  const el = document.getElementById('solve-warn');
+  if (!el) return;
+  const on = !!_solveProblem && document.getElementById('auto-solve-toggle')?.checked !== false;
+  el.hidden = !on;
+  el.classList.toggle('is-warn', on && _solveProblem.level === 'warn');
+  el.title = on ? `${_solveProblem.msg} Click to see the solver log.` : '';
+}
+function showSolverLog() {
+  const box = document.getElementById('solver-log');
+  if (!box) return;
+  box.scrollIntoView({ block: 'end', behavior: 'smooth' });
+  const line = box.querySelector('.log-err, .log-warn');
+  if (line) box.scrollTop = line.offsetTop - box.offsetTop - 4;
+  box.classList.remove('log-flash'); void box.offsetWidth; box.classList.add('log-flash');
 }
 
 // updateSlidersInPlace: rewrite slider + display values from p.rate without
@@ -3210,8 +3448,8 @@ async function runSolver(inPlace = false, pinAll = false) {
   const solveGeneration = ++_solverRunGeneration;
   const _t0 = performance.now();
   const box = document.getElementById('solver-log');
-  if (box) box.innerHTML = '';
-  if (!production.length) { logS('No production items.', 'err'); return; }
+  if (box) box.dataset.reset = '1';
+  if (!production.length) { logS('Add a production target to start.'); setSolveProblem(null); return; }
   if (!isHighsReady()) { _pendingSolve = { inPlace, pinAll }; return; }
   // Forge recipes follow the forge-efficiency setting (endfield_calculator.js);
   // bring them up to date before any graph is built from them.
@@ -3225,10 +3463,12 @@ async function runSolver(inPlace = false, pinAll = false) {
   const allIds = [...new Set(production.map(p => p.id))];
   const recipeOverrides = productionRecipeOverrides();
   const graph = getCachedBipartiteGraph(allIds, recipeOverrides);
-  if (!graph.recipeNodes.size) { logS('No recipes found.', 'err'); return; }
+  if (!graph.recipeNodes.size) {
+    const msg = 'No enabled recipe makes these targets.';
+    logS(msg, 'err'); setSolveProblem(msg); return;
+  }
   const graphIndex = getGraphModelIndex(graph);
   const _t1 = performance.now();
-  logS(`Graph: ${graph.recipeNodes.size} recipes, ${graph.itemNodes.size} items`);
 
   // ─── Phase 1b: Pinned items ──────────────────────────────────────────
   // Fixed items (locked or tempPinnedId) produce at a user-set rate.
@@ -3673,9 +3913,13 @@ async function runSolver(inPlace = false, pinAll = false) {
       }
     }
     _lastMetastorageMs = performance.now() - metaStart;
-  } catch (e) { logS('LP solver error: ' + e, 'err'); return; }
+  } catch (e) {
+    const msg = 'The solver ran into an error.';
+    logS(msg, 'err', String(e)); setSolveProblem(msg); return;
+  }
   if (!result?.feasible) {
-    logS('LP infeasible — check constraints.', 'err');
+    const msg = 'No solution: these targets don\'t fit the current limits. Lower a pinned rate or raise a limit.';
+    logS(msg, 'err'); setSolveProblem(msg);
     if (typeof markInfeasibleItem === 'function') markInfeasibleItem(_lastChangedProdId);
     return;
   }
@@ -3786,14 +4030,22 @@ async function runSolver(inPlace = false, pinAll = false) {
     let violation = null;
     rawLimits.forEach(rl => {
       if ((rawUse[rl.matId] || 0) > rl.cap + 0.5 && !violation)
-        violation = `Raw ${rl.matId}: used ${(rawUse[rl.matId]||0).toFixed(2)}, cap ${rl.cap}`;
+        violation = `${itemById[rl.matId]?.name || rl.matId} uses ${fmt(rawUse[rl.matId] || 0)} of its ${fmt(rl.cap)}/min limit.`;
     });
     facilityLimits.forEach(f => {
       if ((facUse[f.gameFacilityId] || 0) > f.cap + 0.5 && !violation)
-        violation = `Facility ${f.gameFacilityId}: ${(facUse[f.gameFacilityId]||0).toFixed(2)} / ${f.cap}`;
+        violation = `${facilityTypeById[f.gameFacilityId]?.name || f.gameFacilityId} needs ${fmt(facUse[f.gameFacilityId] || 0)} of its ${fmt(f.cap)} limit.`;
     });
-    if (violation) { logS(`Constraint violation: ${violation}`, 'err'); return; }
+    if (violation) { logS(`Over a limit: ${violation}`, 'err'); setSolveProblem(`Over a limit: ${violation}`); return; }
   }
+  // Solved, but a pin the limits hold below its rate (holdRateToMax) is just
+  // as easy to miss: say so, as a warning rather than an error.
+  const held = production.filter(p => p.locked && p.want != null && p.want > p.rate + 1e-9);
+  if (held.length) {
+    const what = held.length === 1 ? `${itemById[held[0].id]?.name || held[0].id} is` : `${held.length} pinned targets are`;
+    const msg = `${what} held below the pinned rate by the current limits.`;
+    logS(msg, 'warn'); setSolveProblem(msg, 'warn');
+  } else setSolveProblem(null);
 
   // ─── Phase 6: Apply ──────────────────────────────────────────────────
   // Cache the solved graph and counts for computeSummary / usage bars.
@@ -3806,6 +4058,7 @@ async function runSolver(inPlace = false, pinAll = false) {
 
   if (pinAll) {
     // Read-only solve: just update summaries, don't touch production state.
+    logS('Checked the set rates against the limits', 'ok');
     _solverDragging = inPlace;
     computeSummary();
     _solverDragging = false;
@@ -3835,12 +4088,12 @@ async function runSolver(inPlace = false, pinAll = false) {
   const incomeHr = production.reduce((s, p) => s + priceOf(p.id) * Math.max(0, p.rate) * 60, 0);
   const batCostHr = powerBatteries.reduce((s, pb) => s + pb.rate * priceOf(pb.matId) * 60, 0);
   const netHr = incomeHr - outpostCost - batCostHr;
-  logS(`Income/hr: ${fmt(incomeHr)} | Net: ${fmt(netHr)}`, 'ok');
+  logS(`Income ${fmt(incomeHr)}/hr · net ${netHr >= 0 ? '+' : ''}${fmt(netHr)}/hr`);
   if (_metastorageEnabled()) {
     const metaText = _lastMetastorageImport
-      ? `${itemById[_lastMetastorageImport.itemId]?.name || _lastMetastorageImport.itemId} ${_lastMetastorageImport.ratePerMinute.toFixed(3)}/min`
-      : 'unused';
-    logS(`Metastorage: ${metaText} · ${metaCandidatesEvaluated} candidate solve(s)`, 'ok');
+      ? `imports ${itemById[_lastMetastorageImport.itemId]?.name || _lastMetastorageImport.itemId} at ${uvTrimZeros(_lastMetastorageImport.ratePerMinute.toFixed(3))}/min`
+      : 'not needed';
+    logS(`Metastorage ${metaText}`, '', `${metaCandidatesEvaluated} candidate solve(s)`);
   }
   const _stamp = document.getElementById('solve-stamp');
   if (_stamp) _stamp.textContent = `Solved ${new Date().toLocaleTimeString()} · Net ${netHr >= 0 ? '+' : ''}${fmt(netHr)}/hr`;
@@ -3889,11 +4142,16 @@ async function runSolver(inPlace = false, pinAll = false) {
         if (!exact || solveGeneration !== _solverRunGeneration) return;
         _exactPackCache = { key: refineKey, packed: exact };
         computeSummary();
-        logS(`Exact pack refined off-thread (pack=${_lastPackMs.toFixed(1)}ms)`, 'ok');
+        logS('Buildings re-packed exactly', '', `pack ${_lastPackMs.toFixed(1)} ms, off-thread`);
       }).catch(() => {});
     }
   }
   // Phase breakdown: graph build, singleMax (skipped on drag), main LP solve,
   // canonicalise (skipped on drag), Phase-3 packer (inside render), DOM render.
-  logS(`Done. graph=${(_t1-_t0).toFixed(1)} single=${(_t2-_t1).toFixed(1)} lp=${(_tSolve-_t2).toFixed(1)} meta=${_lastMetastorageMs.toFixed(1)} canon=${(_t3-_tSolve).toFixed(1)} pack=${_lastPackMs.toFixed(1)} summary=${perfSample.summaryMs.toFixed(1)} usage=${perfSample.usageMs.toFixed(1)} render=${(_t4-_t3-_lastPackMs).toFixed(1)} (ms) · lag=${_lag}ms`, 'ok');
+  const ms = v => v.toFixed(1);
+  logS(`Solved in ${((_t4 - _t0) / 1000).toFixed(2)} s · ${graph.recipeNodes.size} recipes`, 'ok',
+    `Milliseconds: graph ${ms(_t1 - _t0)} · max bounds ${ms(_t2 - _t1)} · LP ${ms(_tSolve - _t2)}`
+    + ` (Metastorage ${ms(_lastMetastorageMs)}) · canonical ${ms(_t3 - _tSolve)} · pack ${ms(_lastPackMs)}`
+    + ` · summary ${ms(perfSample.summaryMs)} · usage ${ms(perfSample.usageMs)} · render ${ms(_t4 - _t3 - _lastPackMs)}`
+    + ` · input lag ${_lag}\n${graph.recipeNodes.size} recipes, ${graph.itemNodes.size} items`);
 }

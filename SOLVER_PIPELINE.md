@@ -356,12 +356,23 @@ writes the averages into the assets:
   whole forges. The ceil-of-duty shortcut is skipped (fuel already sits on the
   integers) and the canonical solve pins the copies with `equal`, not `max`.
 
-  *One item per area* (URL `fa=1`) is display only: after the solve, the
-  Forge Plan dialog runs a small MILP over the fixed product rates that puts
-  each item on whole areas at full feed, then one remainder area per item and
-  tier, mixing items only on 100 % arrays (`_fpSolveAssignment` in
-  `forge_plan.js`). Under PWM the LP uses area time exactly, so remainders
-  may have no room and fall back to an area shared between array types.
+  *One item per area* (on by default; URL `fa=0` turns it off) is a solver
+  constraint, Whole Xiragen only (under PWM an area's rate scales with the
+  duty, which is not linear against whole areas). `_addForgePurity` gives
+  each forge recipe, per projection count t, whole full areas `f`, one
+  remainder area `s` fed `y ≤ s`, and on 100 % arrays a share `m` of a mixed
+  area; areas pool by t across layouts (`Σ f + s + mixed ≤ Σ_k count_k,t ·
+  n_k`). Without it the LP splits area time freely between types and items,
+  which a build cannot do, and so overstates items per Xiragen.
+
+  The integers cost little because they rarely bind: the copy pick carries
+  them plus a remainder cut (a rate off its type's 30/60 step needs a
+  remainder area; `_addForgeRemainderCuts`, ~700 → ~180 ms), and with copies
+  fixed `_solveForgePure` solves relaxed, checks the rates on whole areas in
+  a small model (`_forgePureFits`), and solves exactly only if they miss.
+  Picks are memoised per model, so the Metastorage scan's second pass reuses
+  the first's. Drag frames keep the constraint relaxed. The Forge Plan
+  dialog then lays items out per copy (`_fpSolveAssignment`).
 
   Branching on `n_k` inside the full model cost ~10× a solve, so
   `solveForgeAware` relaxes the copies, rounds `u_k` up (exact when that fits

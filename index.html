@@ -115,7 +115,11 @@
             <span class="panel-title">Production</span>
             <span class="pill" id="prod-pill">0</span>
           </span>
-          <label class="tog-wrap" title="Auto-solve on any change" style="margin-left:auto;margin-right:0.25rem;" onclick="event.stopPropagation()">
+          <button type="button" class="solve-warn" id="solve-warn" hidden aria-label="The last solve failed: show the solver log"
+            onclick="event.stopPropagation(); showSolverLog()">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>
+          </button>
+          <label class="tog-wrap" title="Auto-solve on any change" style="margin-right:0.25rem;" onclick="event.stopPropagation()">
             <span style="font-size:0.625rem;color:var(--text2);margin-right:0.375rem;white-space:nowrap;">Auto-solve</span>
             <input type="checkbox" class="tog-cb" id="auto-solve-toggle" checked onchange="handleAutoSolveToggle()">
             <span class="tog-track"></span>
@@ -276,7 +280,7 @@
                 </label>
               </span>
               <span class="prod-option-control forge-pure">
-                <span class="prod-option-label" title="Run each area on one item at full feed where possible, leaving one remainder area per item; only 100% arrays mix items. Off: items of one array type share its areas. Production is the same either way.">One item per area</span>
+                <span class="prod-option-label" title="Plan each area on one item at full feed, leaving at most one remainder area per item and tier; only 100% arrays mix items. Off: items of one array type may share its areas. Needs Whole Xiragen, since under PWM every area slows with the duty.">One item per area</span>
                 <label class="tog-wrap" onclick="event.stopPropagation()">
                   <input type="checkbox" class="tog-cb" id="forge-pure-toggle" aria-label="One item per area" onchange="handleForgePureToggle()">
                   <span class="tog-track"></span>

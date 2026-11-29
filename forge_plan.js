@@ -58,7 +58,7 @@ function _fpProductKey(products) {
 // One item per area off: products of one array type share its areas, the
 // LP's split rounded to whole areas.
 async function _fpAssignFor(plan, products) {
-  const pure = typeof forgePureAreas !== 'undefined' && !!forgePureAreas;
+  const pure = forgePureOn();
   const key = (pure ? 'pure|' : 'shared|') + _fpProductKey(products);
   if (_fpAssign?.plan === plan && _fpAssign.key === key) return _fpAssign;
   let byEntry = null;
