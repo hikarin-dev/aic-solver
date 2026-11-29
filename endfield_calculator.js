@@ -278,6 +278,34 @@ const FORGE_EFF = window.RECIPES_DB?.forgeEfficiency
 let forgeEfficiency = FORGE_EFF.default;
 let _appliedForgeEff = null;
 const forgeRecipes = liveRecipesDB.filter(r => r.formation?.runtime);
+forgeRecipes.forEach(r => {
+  r.formation.sourceItem = r.inputs[0].itemId;
+  r.formation.fuelItem = r.inputs[1]?.itemId || null;
+});
+
+// Forge layout mode (Advanced Settings): plan forges from the catalog of
+// solved layouts instead of one efficiency number. See _addForgeLayoutBlock
+// in solver_pipeline.js. forgeRegions is how many 65 × 65 forge regions the
+// layouts may use.
+let forgeLayoutMode = false;
+let forgeRegions = 1;
+// Whole Xiragen: each built forge burns its full 6/min even when part-idle,
+// instead of fuel being pulse-width modulated down to the duty it runs.
+let forgeWholeFuel = false;
+const FORGE_REGIONS_MAX = 20;
+function forgeLayoutsAvailable() {
+  return !!window.FORGE_LAYOUTS?.layouts?.length && !!window.RECIPES_DB?.forgeArrays;
+}
+function clampForgeRegions(v) {
+  const n = Math.round(parseFloat(v));
+  return Number.isFinite(n) ? Math.min(FORGE_REGIONS_MAX, Math.max(1, n)) : 1;
+}
+// The virtual facility forge products run on in layout mode. One unit is one
+// fully loaded projection area; the layout plan supplies the real forges.
+facilityTypeById[FORGE_ARRAY_FACILITY] = {
+  id: FORGE_ARRAY_FACILITY, name: 'Forge array areas', power: 0, cacheSlots: 1, virtual: true,
+  iconFile: facilityTypeById.magic_spawner_2?.iconFile || 'magic_spawner_2.webp',
+};
 
 function clampForgeEff(v) {
   const n = parseFloat(v);
@@ -287,17 +315,35 @@ function clampForgeEff(v) {
 
 // Rewrite the forge recipes for the current setting. Returns true if they
 // changed, in which case every cache built from recipe amounts is stale.
+//
+// Layout mode instead turns each forge recipe into a fuel-free converter on
+// the virtual array facility, one unit per fully loaded area; the fuel and
+// the forges come from the layout block.
 function syncForgeEfficiency() {
-  if (_appliedForgeEff === forgeEfficiency) return false;
+  const layout = forgeLayoutMode && forgeLayoutsAvailable();
+  const key = layout ? `layout:${forgeRegions}:${forgeWholeFuel ? 'whole' : 'pwm'}` : forgeEfficiency;
+  if (_appliedForgeEff === key) return false;
   const multi = forgeEfficiency > FORGE_EFF.singleMax;
+  const rolls = window.RECIPES_DB?.forgeArrays?.rollsPerArea || 150;
   forgeRecipes.forEach(r => {
     const f = r.formation;
-    const perForge = Math.round(f.xiragenPerForge * forgeEfficiency * (f.efficiencyFactor || 1) * 1e6) / 1e6;
-    r.inputs[0].amount = perForge;
-    r.outputs[0].amount = perForge;
-    r.facilityId = multi ? f.multiFacility : f.singleFacility;
+    delete r._forgeDrain;
+    if (layout) {
+      r.inputs = [{ itemId: f.sourceItem, amount: rolls }];
+      r.outputs[0].amount = rolls;
+      r.facilityId = FORGE_ARRAY_FACILITY;
+      f.layoutFuelItem = f.fuelItem;
+    } else {
+      const perForge = Math.round(f.xiragenPerForge * forgeEfficiency * (f.efficiencyFactor || 1) * 1e6) / 1e6;
+      r.inputs = [{ itemId: f.sourceItem, amount: perForge }];
+      if (f.fuelItem) r.inputs.push({ itemId: f.fuelItem, amount: f.xiragenPerForge });
+      r.outputs[0].amount = perForge;
+      r.facilityId = multi ? f.multiFacility : f.singleFacility;
+      delete f.layoutFuelItem;
+    }
   });
-  _appliedForgeEff = forgeEfficiency;
+  if (!layout && typeof _lastForgePlan !== 'undefined') _lastForgePlan = null;
+  _appliedForgeEff = key;
   if (typeof invalidateGraphCache === 'function') invalidateGraphCache();
   if (typeof invalidateChainCache === 'function') invalidateChainCache();
   return true;
@@ -472,7 +518,8 @@ function _doSave() {
       priceProfile: priceProfileId,
       priceOverrides: Object.fromEntries(priceProfiles.map(p => [p.id, priceOverrides(p.id)])),
       autoSolve, prioritizeUnsellable: prioritizeUnsellableOn(), outpostCost,
-      autoMetaTransfer, roundUpFacilities, forgeEfficiency, rebuildPhase, xiraniteAsRaw, defragSources,
+      autoMetaTransfer, roundUpFacilities, forgeEfficiency, forgeLayoutMode, forgeRegions, forgeWholeFuel,
+      rebuildPhase, xiraniteAsRaw, defragSources,
       disabledRecipes: [...disabledRecipes],
       rawLimitSchemaVersion: RAW_LIMIT_SCHEMA_VERSION,
       recipePinSchemaVersion: RECIPE_PIN_SCHEMA_VERSION
@@ -716,6 +763,9 @@ function encodeStateToUrl() {
     if (xiraniteAsRaw) parts.push('xr=1');
     if (defragSources) parts.push('df=1');
     if (forgeEfficiency !== FORGE_EFF.default) parts.push('fe=' + forgeEfficiency);
+    if (forgeLayoutMode) parts.push('fm=1');
+    if (forgeRegions !== 1) parts.push('fr=' + forgeRegions);
+    if (forgeWholeFuel) parts.push('fw=1');
 
     const outpostCost = parseFloat((document.getElementById('outpost-cost')?.value || '').replace(/,/g, '')) || outpostCostDefault;
     if (outpostCost) parts.push('oc=' + outpostCost);
@@ -802,7 +852,7 @@ function decodeStateFromUrl(hash = location.hash) {
     if (!hash || hash.length <= 1) return false;
     const map = _hashParams(hash);
     // Require at least one recognised side-pane key (also rejects old #s= base64 URLs)
-    if (!map.t && !map.rl && !map.fl && !map.b && !map.dr && !map.dp && !map.pp && !map.pr && map.as === undefined && map.mt === undefined && map.c === undefined && !map.oc && map.fe === undefined) return false;
+    if (!map.t && !map.rl && !map.fl && !map.b && !map.dr && !map.dp && !map.pp && !map.pr && map.as === undefined && map.mt === undefined && map.c === undefined && !map.oc && map.fe === undefined && map.fm === undefined && map.fr === undefined && map.fw === undefined) return false;
 
     // A link without `dr` describes an all-recipes-enabled build, so this has to
     // clear any filter already in effect rather than leave it standing. An index
@@ -852,6 +902,9 @@ function decodeStateFromUrl(hash = location.hash) {
     defragSources = map.df === '1';
     // Like mt and c: a link without fe describes the default setting.
     forgeEfficiency = map.fe != null ? clampForgeEff(map.fe) : FORGE_EFF.default;
+    forgeLayoutMode = map.fm === '1';
+    forgeRegions = map.fr != null ? clampForgeRegions(map.fr) : 1;
+    forgeWholeFuel = map.fw === '1';
     syncForgeEfficiency();
 
     if (map.oc != null) outpostCostDefault = parseFloat(map.oc) || 0;
@@ -903,6 +956,9 @@ function _applyStateSnapshot(s) {
   syncXiraniteAsRaw();
   defragSources = !!s.defragSources;
   forgeEfficiency = s.forgeEfficiency != null ? clampForgeEff(s.forgeEfficiency) : FORGE_EFF.default;
+  forgeLayoutMode = !!s.forgeLayoutMode;
+  forgeRegions = s.forgeRegions != null ? clampForgeRegions(s.forgeRegions) : 1;
+  forgeWholeFuel = !!s.forgeWholeFuel;
   syncForgeEfficiency();
   const tog = document.getElementById('auto-solve-toggle');
   if (tog) tog.checked = s.autoSolve !== false;
@@ -1247,6 +1303,7 @@ function switchTab(t) {
   if (t === 'prices') renderPricesTab();
   if (t === 'recipes') renderRecipesTab();
   if (t === 'saved') renderSavedTab();
+  if (t === 'forge' && typeof renderForgePlan === 'function') renderForgePlan();
   if (modal) {
     if (!wasOpen) _modalReturnFocus = document.activeElement;
     // Focus the dialog itself: focusing the search box would pop its
@@ -2096,9 +2153,57 @@ function setForgeEfficiency(v, exact = false) {
   if (autoSolveOn()) runSolver(); else runSolver(false, true);
 }
 
+// Forge layout mode controls, under the efficiency slider. In layout mode the
+// slider has no effect, so it is disabled and says so.
+function renderForgeLayoutControls() {
+  const row = document.getElementById('forge-layout-row');
+  if (!row) return;
+  row.hidden = !forgeLayoutsAvailable();
+  const tog = document.getElementById('forge-layout-toggle');
+  if (tog) tog.checked = forgeLayoutMode;
+  const opts = document.getElementById('forge-layout-opts');
+  if (opts) opts.hidden = !forgeLayoutMode;
+  const regions = document.getElementById('forge-regions');
+  if (regions && document.activeElement !== regions) regions.value = forgeRegions;
+  const whole = document.getElementById('forge-whole-fuel-toggle');
+  if (whole) whole.checked = forgeWholeFuel;
+  document.querySelector('.forge-eff-row')?.classList.toggle('is-off', forgeLayoutMode);
+  ['forge-eff', 'forge-eff-num'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.disabled = forgeLayoutMode;
+  });
+  const cap = document.getElementById('forge-eff-caption');
+  if (cap && forgeLayoutMode) cap.textContent = 'Set by the forge layouts';
+}
+function _forgeSettingChanged() {
+  syncForgeEfficiency();
+  _lastGraph = null; _lastFacilityCounts = null; _lastPlacementCounts = null;
+  recomputeAllMax();
+  saveStateNow();
+  renderAll();
+  if (autoSolveOn()) runSolver(); else runSolver(false, true);
+}
+function handleForgeLayoutToggle() {
+  forgeLayoutMode = !!document.getElementById('forge-layout-toggle')?.checked;
+  _forgeSettingChanged();
+}
+function handleForgeWholeFuelToggle() {
+  forgeWholeFuel = !!document.getElementById('forge-whole-fuel-toggle')?.checked;
+  _forgeSettingChanged();
+}
+function setForgeRegions(v) {
+  const n = clampForgeRegions(v);
+  const el = document.getElementById('forge-regions');
+  if (el) el.value = n;
+  if (n === forgeRegions) return;
+  forgeRegions = n;
+  _forgeSettingChanged();
+}
+
 function renderProducts() {
   renderPhaseButtons();
   renderForgeEff();
+  renderForgeLayoutControls();
   if (_prodSortable) { _prodSortable.destroy(); _prodSortable = null; }
   const el = document.getElementById('prod-list');
   el.innerHTML = '';
@@ -2937,6 +3042,9 @@ function saveSnapshot() {
       autoMetaTransfer,
       roundUpFacilities,
       forgeEfficiency,
+      forgeLayoutMode,
+      forgeRegions,
+      forgeWholeFuel,
       rebuildPhase,
       xiraniteAsRaw,
       defragSources,
@@ -2973,6 +3081,9 @@ function loadSnapshot(id) {
   syncXiraniteAsRaw();
   defragSources = !!snap.state.defragSources;
   forgeEfficiency = snap.state.forgeEfficiency != null ? clampForgeEff(snap.state.forgeEfficiency) : FORGE_EFF.default;
+  forgeLayoutMode = !!snap.state.forgeLayoutMode;
+  forgeRegions = snap.state.forgeRegions != null ? clampForgeRegions(snap.state.forgeRegions) : 1;
+  forgeWholeFuel = !!snap.state.forgeWholeFuel;
   syncForgeEfficiency();
   setDisabledRecipes(snap.state.disabledRecipes);
   if (snap.state.outpostCost != null) outpostCostDefault = snap.state.outpostCost;

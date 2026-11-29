@@ -325,6 +325,47 @@ writes the averages into the assets:
   indices do not shift. The app keeps them out of the graph and the Recipes
   tab, and repoints old pins to `replacedBy`.
 
+- **Forge layout mode** (Advanced Settings → *Plan forge layouts*, URL `fm=1`,
+  regions `fr=`). Instead of one efficiency number, the forges are built from
+  a catalog of solved layouts (`assets/forge_layouts.json`, exported by
+  `solver/export_catalog.py` in
+  [forge-array-layouts](https://github.com/hikarin-dev/forge-array-layouts)).
+  Array tiers come from `recipes.json → forgeArrays` (scraped): L and T take
+  one projection per tier (20/40/60/100 %), an E-Array an L plus a T per tier
+  (40/80 %), and a full area makes `rollsPerArea` (150) rolls a minute.
+
+  The forge product recipes become fuel-free converters on the virtual
+  `forge_array` facility, one unit per fully loaded area. `_addForgeLayoutBlock`
+  adds, per catalog layout k:
+
+  ```text
+  n_k ∈ ℤ≥0   whole copies (forges, facility caps, region space)
+  u_k ≥ 0     duty: u_k ≤ n_k; fuel = 6 · forges_k · u_k   (PWM)
+  c_k,t,a ≥ 0 items/min converted as array a on areas with t projections
+              Σ_a c_k,t,a / (150 · chance(a,t)) ≤ count_k,t · u_k
+  Σ forge products of array a ≤ Σ_k,t c_k,t,a
+  Σ_k regionShare_k · n_k ≤ regions
+  ```
+
+  `regionShare` is each layout's bounding box over the region's 7 × 7 cells,
+  so two full diagonals never share a region; denser packings are their own
+  catalog entries. Single-forge layouts join only when Bipolars are capped.
+
+  *Whole Xiragen only* (URL `fw=1`) charges the fuel on `n_k` instead of
+  `u_k`: every built forge burns its full 6/min, so throughput is bought in
+  whole forges. The ceil-of-duty shortcut is skipped (fuel already sits on the
+  integers) and the canonical solve pins the copies with `equal`, not `max`.
+
+  Branching on `n_k` inside the full model cost ~10× a solve, so
+  `solveForgeAware` relaxes the copies, rounds `u_k` up (exact when that fits
+  the region and caps), else picks whole copies in a small fuel-minimising
+  MILP and re-solves with them fixed, falling back to the full MILP. Drag
+  frames keep the last plan's copies unless a layout runs at full duty; the
+  settled solve re-picks. The plan (`_lastForgePlan`) feeds the Buildings
+  count, a display-only Xiragen drain on the forge products
+  (`sustainDrainForRecipe(recipe, lp)` — model builders pass `lp` and never
+  see it), and the Forge Plan dialog (`forge_plan.js`).
+
 ### Time-share facilities (the repurposed `integerOnly` flag)
 
 The per-facility `integerOnly` flag (UI `⇄` toggle, URL `:i`) selects how a

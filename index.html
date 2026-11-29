@@ -259,6 +259,30 @@
               <span class="forge-eff-unit">items per Xiragen</span>
             </div>
           </div>
+          <div class="prod-options-row forge-layout-row" id="forge-layout-row" hidden>
+            <span class="prod-option-control">
+              <span class="prod-option-label" title="Build the forges from solved layouts instead of one efficiency number. The solver picks whole layout copies, assigns each area L, T or E, and fuels each copy only for the time it runs (PWM).">Plan forge layouts</span>
+              <label class="tog-wrap" onclick="event.stopPropagation()">
+                <input type="checkbox" class="tog-cb" id="forge-layout-toggle" aria-label="Plan forge layouts" onchange="handleForgeLayoutToggle()">
+                <span class="tog-track"></span>
+              </label>
+            </span>
+            <span class="forge-layout-opts" id="forge-layout-opts" hidden>
+              <span class="prod-option-control forge-whole-fuel">
+                <span class="prod-option-label" title="Each built forge burns its full 6 Xiragen/min, even when its arrays run part idle. Off: fuel is pulse-width modulated down to the time the arrays actually run.">Whole Xiragen (6/min per forge)</span>
+                <label class="tog-wrap" onclick="event.stopPropagation()">
+                  <input type="checkbox" class="tog-cb" id="forge-whole-fuel-toggle" aria-label="Whole Xiragen, 6 per minute per forge" onchange="handleForgeWholeFuelToggle()">
+                  <span class="tog-track"></span>
+                </label>
+              </span>
+              <span class="forge-layout-actions">
+                <label class="prod-option-label" for="forge-regions" title="65 × 65 regions the forge layouts may use">Regions:</label>
+                <input type="number" id="forge-regions" class="num-input forge-regions" min="1" max="20" step="1" inputmode="numeric"
+                  onchange="setForgeRegions(this.value)" onkeydown="if (event.key === 'Enter') this.blur()">
+                <button type="button" class="phase-btn forge-plan-btn" onclick="switchTab('forge')" aria-haspopup="dialog">Forge plan</button>
+              </span>
+            </span>
+          </div>
           <div class="prod-options-row prod-options-combined">
             <span class="prod-option-control">
               <span class="prod-option-label" title="Take the Xiranite that Forges of the Sky make as given: a raw resource, Xiranite (Forge), limited by the Forge of the Sky facility limit, so the plan leaves out the Carbon and Clean Water chain that feeds them. Xiranite made any other way is unaffected.">Treat Xiranite from Forge as raw resource</span>
@@ -444,6 +468,19 @@
     </main>
   </div>
 
+  <div id="page-forge" class="page modal" role="dialog" aria-modal="true" aria-labelledby="forge-title" onclick="if (event.target === this) switchTab('main')">
+    <main class="body-area standalone">
+      <div class="mat-page-head">
+        <span class="panel-title" id="forge-title">Forge Plan</span>
+        <span class="page-head-hint">Forges of Luminance built from solved layouts</span>
+        <button type="button" class="modal-close" onclick="switchTab('main')" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body">
+        <div id="forge-plan" class="forge-plan"></div>
+      </div>
+    </main>
+  </div>
+
   <footer class="app-footer">
     <span class="footer-item">Arknights: Endfield is a trademark of Hypergryph. This tool is not affiliated with or endorsed by Hypergryph.</span>
     <a href="https://github.com/hikarin-dev/aic-solver" target="_blank" rel="noopener noreferrer" class="footer-item footer-link footer-github"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 0C5.37 0 0 5.37 0 12c0 5.31 3.435 9.795 8.205 11.385.6.105.825-.255.825-.57 0-.285-.015-1.23-.015-2.235-3.015.555-3.795-.735-4.035-1.41-.135-.345-.72-1.41-1.23-1.695-.42-.225-1.02-.78-.015-.795.945-.015 1.62.87 1.845 1.23 1.08 1.815 2.805 1.305 3.495.99.105-.78.42-1.305.765-1.605-2.67-.3-5.46-1.335-5.46-5.925 0-1.305.465-2.385 1.23-3.225-.12-.3-.54-1.53.12-3.18 0 0 1.005-.315 3.3 1.23.96-.27 1.98-.405 3-.405s2.04.135 3 .405c2.295-1.56 3.3-1.23 3.3-1.23.66 1.65.24 2.88.12 3.18.765.84 1.23 1.905 1.23 3.225 0 4.605-2.805 5.625-5.475 5.925.435.375.81 1.095.81 2.22 0 1.605-.015 2.895-.015 3.3 0 .315.225.69.825.57A12.02 12.02 0 0 0 24 12c0-6.63-5.37-12-12-12z"/></svg></a>
@@ -458,13 +495,17 @@
 <script src="assets/solver_config.js?v=1.7.1"></script>
 <script src="solver_pipeline.js?v=1.7.1"></script>
 <script src="usage_views.js?v=1.7.1"></script>
+<script src="forge_plan.js?v=1.7.1"></script>
 <script>
 (async function () {
   const v = '?v=' + APP_BUILD;
-  const [items, recipes] = await Promise.all([
+  const [items, recipes, forgeLayouts] = await Promise.all([
     fetch('assets/items.json' + v).then(r => r.json()),
     fetch('assets/recipes.json' + v).then(r => r.json()),
+    // Optional: the forge layout catalog. Without it, layout mode stays hidden.
+    fetch('assets/forge_layouts.json' + v).then(r => r.ok ? r.json() : null).catch(() => null),
   ]);
+  window.FORGE_LAYOUTS = forgeLayouts;
   const bl = new Set(window.SOLVER_CONFIG?.blacklist || []);
   const recipeData = typeof installGasSustainData === 'function'
     ? installGasSustainData(recipes)

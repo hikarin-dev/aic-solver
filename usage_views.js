@@ -2145,6 +2145,14 @@ function uvOvTipFlow(d) {
 }
 
 function uvOvTipHTML(d) {
+  // A projection area in the Forge Plan dialog (forge_plan.js): what it
+  // converts per minute, one card per product, with its share of the fuel.
+  if (d.kind === 'forgeArea') {
+    const cards = d.recipes.map(([rid, a]) => uvOvTipRecipe(rid, a)).join('');
+    return `<div class="ov-tip-head">${uvFacIconHTML(d.fid, 'uv-ico-s')}<span>${_esc(d.title)}</span>`
+      + `<span class="ov-tip-unit">per minute</span></div>`
+      + (cards || `<div class="ov-tip-note">${_esc(d.note || 'Unused in this plan')}</div>`);
+  }
   let count, body;
   if (d.kind === 'bin') {
     // A packed bin: its buildings run every recipe in it. By load it counts
@@ -2179,8 +2187,10 @@ function uvOvTipHide() {
   if (_ovTipEl) _ovTipEl.hidden = true;
 }
 
-function uvOvTipShow(chip, pinned = false) {
-  const d = _ovTips[+chip.dataset.ovTip];
+// `desc` lets another view (the Forge Plan dialog) show its own descriptor
+// in the same card instead of a Buildings chip's.
+function uvOvTipShow(chip, pinned = false, desc = null) {
+  const d = desc || _ovTips[+chip.dataset.ovTip];
   if (!d) return;
   if (!_ovTipEl) {
     _ovTipEl = document.createElement('div');

@@ -447,7 +447,12 @@ function gasEnvironmentForRecipe(recipe) {
   return Number.isFinite(Number(env)) && Number(env) > 0 ? Number(env) : 0;
 }
 
-function sustainDrainForRecipe(recipe) {
+// The out-of-band fuel a recipe burns per unit of load: a transmuter's
+// catalyst, or (forge layout mode, display only) the share of forge Xiragen a
+// forge product carries. `lp` callers build the model: the forge fuel is
+// already in it through the layout duty variables, so they must not see it.
+function sustainDrainForRecipe(recipe, lp = false) {
+  if (!lp && recipe?._forgeDrain) return recipe._forgeDrain;
   return GAS_SUSTAIN_CONFIG.facilityDrains.get(recipe?.facilityId) || null;
 }
 
@@ -668,7 +673,7 @@ function _addSourceFacilityCaps(constraints, variables, recipeList, placementVar
           const pickupCount = calcRate(input.amount, recipe.craftingTime) / cfg.ratePerMinute;
           variables[`x_${ri}`][cName] = (variables[`x_${ri}`][cName] || 0) + pickupCount;
         });
-        const drain = sustainDrainForRecipe(recipe);
+        const drain = sustainDrainForRecipe(recipe, true);
         if (drain?.itemId !== itemId) return;
         variables[`x_${ri}`][cName] = (variables[`x_${ri}`][cName] || 0)
           + drain.ratePerMinute / cfg.ratePerMinute;
@@ -712,7 +717,7 @@ function _addGasSustainConstraints(constraints, variables, generals, recipeList)
   };
 
   recipeList.forEach((recipe, ri) => {
-    const drain = sustainDrainForRecipe(recipe);
+    const drain = sustainDrainForRecipe(recipe, true);
     const gasEnv = gasEnvironmentForRecipe(recipe);
     if (!drain && !gasEnv) return;
     ensurePlacement(ri);
@@ -755,6 +760,199 @@ function _addGasSustainConstraints(constraints, variables, generals, recipeList)
   });
 
   return placementVarByIndex;
+}
+
+/* ================================================================
+   FORGE LAYOUT MODE (Advanced Settings → Plan forge layouts)
+
+   Instead of one forge-efficiency number, the solver builds Forges of
+   Luminance from a catalog of solved layouts (assets/forge_layouts.json,
+   exported from forge-array-layouts) and picks whole copies of them.
+
+   In this mode each forge product recipe is a fuel-free converter on the
+   virtual `forge_array` facility, one unit = one fully loaded area
+   (rollsPerArea items/min, set by syncForgeEfficiency). Per catalog layout k:
+
+     n_k ∈ ℤ≥0   copies built           (forges, facility caps, region space)
+     u_k ≥ 0     duty-weighted copies   u_k ≤ n_k
+     c_k,t,a ≥ 0 items/min that areas with t stacked projections convert as
+                 array type a (L / T / E)
+
+     fuel    Xiragen = consumeRate · forges_k · u_k   (PWM: fuel only the duty)
+     areas   Σ_a c_k,t,a / rate(a,t) ≤ count_k,t · u_k   per tier t
+     types   Σ forge recipes of type a ≤ Σ_k,t c_k,t,a
+     space   Σ_k regionShare_k · n_k ≤ forge regions
+
+   rate(a,t) = rollsPerArea · chance: L and T take one projection per tier
+   (20/40/60/100 %), an E-Array takes an L plus a T per tier (40/80 %), so
+   only areas with 2 or 4 projections can be E. Within one tier, area time
+   splits freely between types and products of one type share an area (an
+   L area infuses Cuprium and Xiranite alike); the plan view rounds that to
+   whole areas.
+================================================================ */
+const FORGE_ARRAY_FACILITY = 'forge_array';
+let _lastForgePlan = null;
+let _lastForgeBlock = null;
+
+function forgeWholeFuelOn() {
+  return typeof forgeWholeFuel !== 'undefined' && !!forgeWholeFuel;
+}
+
+function forgeLayoutModeOn() {
+  return typeof forgeLayoutMode !== 'undefined' && !!forgeLayoutMode
+    && !!window.FORGE_LAYOUTS?.layouts?.length && !!window.RECIPES_DB?.forgeArrays;
+}
+
+// Items/min one area converts as array type `info` with `proj` projections
+// stacked on it, or 0 when that stack does not form the array.
+function forgeAreaRate(info, proj, rolls) {
+  const perTier = info?.projectionsPerTier || 1;
+  if (!info || proj % perTier) return 0;
+  const chance = info.chances[proj / perTier - 1];
+  return chance > 0 ? rolls * chance : 0;
+}
+
+function _addForgeLayoutBlock(constraints, variables, generals, recipeList, { pinAll = false } = {}) {
+  if (!forgeLayoutModeOn()) return null;
+  const arrays = window.RECIPES_DB.forgeArrays;
+  const rolls = arrays.rollsPerArea;
+  const byType = new Map();
+  let fuelItem = null, fuelRate = 0, facilities = null;
+  recipeList.forEach((r, ri) => {
+    const f = r.formation;
+    if (!f?.runtime || !f.layoutFuelItem || !arrays.types[f.id]) return;
+    if (!byType.has(f.id)) byType.set(f.id, []);
+    byType.get(f.id).push(ri);
+    fuelItem = f.layoutFuelItem;
+    fuelRate = f.xiragenPerForge;
+    facilities = { bipolar: f.multiFacility, single: f.singleFacility };
+  });
+  if (!byType.size) return null;
+  const types = [...byType.keys()];
+  types.forEach(id => {
+    const row = `fz_cap_${id}`;
+    constraints[row] = { max: 0 };
+    byType.get(id).forEach(ri => {
+      const r = recipeList[ri];
+      variables[`x_${ri}`][row] = (variables[`x_${ri}`][row] || 0) + calcRate(r.outputs[0].amount, r.craftingTime);
+    });
+  });
+  const bal = `bal_${fuelItem}`, ub = `ub_net_${fuelItem}`;
+  if (!pinAll) constraints.fz_region = { max: Math.max(0, Number(forgeRegions) || 0) };
+  const desc = { rolls, fuelItem, fuelRate, facilities, types, byType, layouts: [] };
+  // Single-forge layouts never beat Bipolar ones on items per Xiragen or per
+  // region, so they only matter when Bipolars are capped. Leaving them out
+  // otherwise halves the integer search.
+  const bipolarCapped = facilityLimits.some(f => f.gameFacilityId === facilities.bipolar);
+  window.FORGE_LAYOUTS.layouts.forEach((lay, k) => {
+    const fid = facilities[lay.kind];
+    if (!fid) return;
+    if (lay.kind === 'single' && !bipolarCapped) return;
+    const n = `fz_n_${k}`, u = `fz_u_${k}`, link = `fz_link_${k}`;
+    generals.push(n);
+    constraints[link] = { max: 0 };                         // u_k − n_k ≤ 0
+    variables[n] = { [link]: -1, facc: lay.forges, power: lay.forges * (facilityTypeById[fid]?.power || 0) };
+    variables[u] = { [link]: 1 };
+    if (!pinAll) {
+      variables[n].fz_region = lay.regionShare;
+      if (constraints[`fac_${fid}`]) variables[n][`fac_${fid}`] = lay.forges;
+    }
+    // PWM (default): fuel follows the duty. Whole Xiragen: every built forge
+    // burns its full consumeRate, so fuel follows the copies.
+    const fuel = fuelRate * lay.forges;
+    const fuelVar = forgeWholeFuelOn() ? n : u;
+    if (constraints[bal]) variables[fuelVar][bal] = -fuel;
+    if (constraints[ub]) variables[fuelVar][ub] = -fuel;
+    const tierCount = new Map();
+    lay.areas.forEach(([, , proj]) => { if (proj > 0) tierCount.set(proj, (tierCount.get(proj) || 0) + 1); });
+    const tiers = [];
+    [...tierCount.entries()].sort((a, b) => b[0] - a[0]).forEach(([proj, count]) => {
+      const row = `fz_t_${k}_${proj}`;
+      const cVars = {};
+      types.forEach(id => {
+        const rate = forgeAreaRate(arrays.types[id], proj, rolls);
+        if (!(rate > 0)) return;
+        const c = `fz_c_${k}_${proj}_${id}`;
+        variables[c] = { [`fz_cap_${id}`]: -1, [row]: 1 / rate };
+        cVars[id] = { name: c, rate };
+      });
+      if (!Object.keys(cVars).length) return;
+      constraints[row] = { max: 0 };
+      variables[u][row] = -count;
+      tiers.push({ proj, count, cVars });
+    });
+    desc.layouts.push({ k, lay, fid, n, u, tiers, fuel });
+  });
+  return desc;
+}
+
+// Read the solved layout plan, and attach each forge product's share of the
+// fuel as a display-only drain so flows and the usage views show it.
+function _applyForgePlan(desc, result, recipeList) {
+  const forgeRecipesAll = Object.values(recipeById).filter(r => r.formation?.runtime);
+  forgeRecipesAll.forEach(r => { delete r._forgeDrain; });
+  if (!desc || !result?.feasible) { _lastForgePlan = null; return; }
+  const arrays = window.RECIPES_DB.forgeArrays;
+  const num = name => Math.max(0, Number(result[name]) || 0);
+  const plan = {
+    facilities: desc.facilities, fuelItem: desc.fuelItem, rolls: desc.rolls, fuelPerForge: desc.fuelRate,
+    regions: Math.max(0, Number(forgeRegions) || 0), regionsUsed: 0,
+    forges: { bipolar: 0, single: 0 }, dutyForges: { bipolar: 0, single: 0 },
+    fuel: 0, converted: 0, byType: {}, layouts: [],
+    copiesByK: new Map(),   // catalog index → copies, reused by drag frames
+    wholeFuel: forgeWholeFuelOn(),
+  };
+  desc.types.forEach(id => { plan.byType[id] = { code: arrays.types[id].code, used: 0, fuel: 0 }; });
+  desc.layouts.forEach(L => {
+    // Copies the duty needs. A copy that never runs burns no fuel, so it is
+    // left unbuilt rather than shown idle.
+    // With whole fuel, copies are what was built and each burns in full.
+    const u = num(L.u);
+    const copies = plan.wholeFuel
+      ? Math.round(num(L.n))
+      : (u > 1e-6 ? Math.max(1, Math.ceil(u - 1e-6)) : 0);
+    if (!copies) return;
+    plan.copiesByK.set(L.k, copies);
+    const fuel = L.fuel * (plan.wholeFuel ? copies : u);
+    const timeByType = {};
+    let areaTime = 0;
+    const tiers = L.tiers.map(t => {
+      const used = {}, areas = {};
+      Object.entries(t.cVars).forEach(([id, c]) => {
+        const v = num(c.name);
+        if (!(v > 1e-9)) return;
+        used[id] = v;
+        areas[id] = v / c.rate;
+        timeByType[id] = (timeByType[id] || 0) + v / c.rate;
+        areaTime += v / c.rate;
+        plan.byType[id].used += v;
+        plan.converted += v;
+      });
+      return { proj: t.proj, count: t.count, used, areas };
+    });
+    Object.entries(timeByType).forEach(([id, time]) => {
+      plan.byType[id].fuel += areaTime > 0 ? fuel * time / areaTime : 0;
+    });
+    plan.forges[L.lay.kind] += L.lay.forges * copies;
+    plan.dutyForges[L.lay.kind] += L.lay.forges * u;
+    plan.fuel += fuel;
+    plan.regionsUsed += L.lay.regionShare * copies;
+    plan.layouts.push({
+      id: L.lay.id, name: L.lay.name, kind: L.lay.kind, forges: L.lay.forges,
+      copies, duty: u / copies, fuel, regionShare: L.lay.regionShare, tiers, layout: L.lay,
+    });
+  });
+  desc.types.forEach(id => {
+    const ris = desc.byType.get(id);
+    const units = ris.reduce((s, ri) => s + num(`x_${ri}`), 0);
+    const rate = units > 1e-9 ? plan.byType[id].fuel / units : 0;
+    ris.forEach(ri => {
+      const drain = { itemId: desc.fuelItem, ratePerMinute: rate };
+      recipeList[ri]._forgeDrain = drain;
+      if (recipeById[recipeList[ri].id]) recipeById[recipeList[ri].id]._forgeDrain = drain;
+    });
+  });
+  _lastForgePlan = plan;
 }
 
 // solveItemMax: mini-LP that maximises net production of a single item.
@@ -800,6 +998,7 @@ function buildItemMaxModel(targetId, graph) {
   const gasPlacementVars = _addGasSustainConstraints(constraints, variables, generals, recipeList);
   _addFacilityCaps(constraints, variables, generals, recipeList, gasPlacementVars);
   _addSourceFacilityCaps(constraints, variables, recipeList, gasPlacementVars);
+  _addForgeLayoutBlock(constraints, variables, generals, recipeList);
   _addDepotSupply(constraints, variables, targetId);
 
   // Single-item profit objective: maximise net production of targetId.
@@ -863,7 +1062,123 @@ function solveItemMax(targetId, graph) {
 
 async function solveItemMaxAsync(targetId, graph) {
   const model = buildItemMaxModel(targetId, graph);
-  return model ? _itemMaxFromResult(await solveLPAsync(model)) : null;
+  return model ? _itemMaxFromResult(await solveForgeAware(model)) : null;
+}
+
+/* Forge layout copies (fz_n_*) are whole numbers, and branching on them
+   inside the full model costs ~10x a solve. But fuel follows the continuous
+   duty u_k, so a solution with fractional copies keeps its fuel and rates
+   when each copy count is rounded up to ceil(u_k) — unless that breaks the
+   region budget or a forge facility cap. So:
+
+     1. solve with the copies relaxed (other integers kept);
+     2. if ceil(u_k) fits, that IS the optimum: return it with whole copies;
+     3. else pick whole copies in a small forge-only MILP (cheapest fuel that
+        still delivers step 1's conversions within the limits) and re-solve
+        the full model with those copies fixed;
+     4. if that fails, fall back to the full exact solve.
+
+   Step 3 can, in principle, miss a better layout choice the full MILP would
+   find; steps 1–2 cannot.
+
+   `reuse` (slider drags): a Map k → copies from the last plan. The frame
+   solves once with those copies fixed and keeps the answer unless some
+   layout runs at full duty (the build is short of capacity), in which case
+   it takes the full path. The settled solve on release always re-picks. */
+function _fixForgeCopies(model, others, ks, copies) {
+  const fixed = { ...model, generals: others, constraints: { ...model.constraints }, variables: { ...model.variables } };
+  ks.forEach(k => {
+    const row = `fz_fix_${k}`;
+    fixed.constraints[row] = { equal: copies.get(k) || 0 };
+    fixed.variables[`fz_n_${k}`] = { ...model.variables[`fz_n_${k}`], [row]: 1 };
+  });
+  return fixed;
+}
+
+async function solveForgeAware(model, solveFn = solveLPAsync, { reuse = null } = {}) {
+  const layoutInts = (model.generals || []).filter(g => g.startsWith('fz_n_'));
+  if (!layoutInts.length) return solveFn(model);
+  const others = model.generals.filter(g => !g.startsWith('fz_n_'));
+  const ks = layoutInts.map(g => +g.slice(5));
+  if (reuse?.size) {
+    const kept = await solveFn(_fixForgeCopies(model, others, ks, reuse));
+    const saturated = ks.some(k => (reuse.get(k) || 0) > 0
+      && (Number(kept?.[`fz_u_${k}`]) || 0) >= (reuse.get(k) || 0) - 1e-6);
+    if (kept?.feasible && !saturated) return kept;
+  }
+  const relaxed = await solveFn({ ...model, generals: others });
+  if (!relaxed?.feasible) return relaxed;
+  const duty = k => Number(relaxed[`fz_u_${k}`]) || 0;
+  const ceil = new Map(ks.map(k => [k, Math.ceil(duty(k) - 1e-6)]));
+  // With whole fuel the copies carry the fuel, so rounding them up is not
+  // free and step 2 does not apply: go straight to picking whole copies.
+  const fuelOnCopies = ks.some(k => Object.keys(model.variables[`fz_n_${k}`] || {}).some(row => row.startsWith('bal_')));
+  if (!fuelOnCopies && _forgeCopiesFit(model, ceil)) {
+    // A sliver of duty (LP degeneracy) would round up to a whole idle copy:
+    // re-solve with those layouts left out, keeping the result only if it is
+    // still feasible.
+    const TINY = 1e-3;
+    if (ks.some(k => duty(k) > 1e-9 && duty(k) < TINY)) {
+      const trimmed = new Map(ks.map(k => [k, duty(k) < TINY ? 0 : ceil.get(k)]));
+      const result = await solveFn(_fixForgeCopies(model, others, ks, trimmed));
+      if (result?.feasible) return result;
+    }
+    ks.forEach(k => { relaxed[`fz_n_${k}`] = ceil.get(k); });
+    return relaxed;
+  }
+  const pick = await _pickForgeCopies(model, relaxed, ks, solveFn);
+  if (pick) {
+    const result = await solveFn(_fixForgeCopies(model, others, ks, pick));
+    if (result?.feasible) return result;
+  }
+  return solveFn(model);
+}
+
+// Rows other than fz_link that whole copies are charged to (region space,
+// forge facility caps): do the copies in `copies` stay within them?
+function _forgeCopiesFit(model, copies) {
+  const lhs = {};
+  copies.forEach((n, k) => {
+    Object.entries(model.variables[`fz_n_${k}`] || {}).forEach(([row, coef]) => {
+      if (!model.constraints[row] || row.startsWith('fz_link_')) return;
+      lhs[row] = (lhs[row] || 0) + coef * n;
+    });
+  });
+  return Object.entries(lhs).every(([row, v]) => !(model.constraints[row].max < v - 1e-6));
+}
+
+// Step 3: whole copies delivering the relaxed solve's conversions per array
+// type for the least fuel, within region space and forge caps.
+async function _pickForgeCopies(model, relaxed, ks, solveFn = solveLPAsync) {
+  const constraints = {};
+  const variables = {};
+  const generals = [];
+  const keepRow = row => row.startsWith('fz_link_') || row.startsWith('fz_t_')
+    || row === 'fz_region' || (row.startsWith('fac_') && model.constraints[row]);
+  // Conversions each array type delivered in the relaxed solve.
+  const need = {};
+  Object.entries(model.variables).forEach(([name, coefs]) => {
+    if (name.startsWith('fz_')) return;
+    Object.entries(coefs).forEach(([row, coef]) => {
+      if (row.startsWith('fz_cap_') && coef > 0) need[row] = (need[row] || 0) + coef * (Number(relaxed[name]) || 0);
+    });
+  });
+  Object.entries(need).forEach(([row, q]) => { constraints[`need_${row}`] = { min: Math.max(0, q - 1e-6) }; });
+  Object.entries(model.variables).forEach(([name, coefs]) => {
+    const m = name.match(/^fz_(n|u|c)_(\d+)/);
+    if (!m || !ks.includes(+m[2])) return;
+    const v = {};
+    Object.entries(coefs).forEach(([row, coef]) => {
+      if (keepRow(row)) { v[row] = coef; if (!constraints[row]) constraints[row] = model.constraints[row]; }
+      else if (row.startsWith('fz_cap_') && constraints[`need_${row}`]) v[`need_${row}`] = -coef;
+      else if (m[1] !== 'c' && row.startsWith('bal_') && coef < 0) v.fuel = (v.fuel || 0) - coef;
+    });
+    if (m[1] === 'n') { v.fuel = (v.fuel || 0) + 1e-3 * (coefs.facc || 0); generals.push(name); }
+    variables[name] = v;
+  });
+  const r = await solveFn({ optimize: 'fuel', opType: 'min', constraints, variables, generals });
+  if (!r?.feasible) return null;
+  return new Map(ks.map(k => [k, Math.round(Number(r[`fz_n_${k}`]) || 0)]));
 }
 
 // solveMaxForItem: public entry point for per-item max rate.
@@ -1046,11 +1361,20 @@ function isDisposalOnlyRecipe(r) {
 // The synthetic dependency has amount 0 here — it exists only so the graph
 // builder traverses the catalyst's supply chain. Its real 6/min coefficient is
 // attached to the recipe-load variable x_ri when the LP rows are built.
+//
+// Forge layout mode does the same for a forge product's Xiragen: the fuel is
+// charged to the layout duty variables (_addForgeLayoutBlock), not the recipe,
+// but its supply chain must still be in the graph.
 function recipeDependencyInputs(recipe) {
   const inputs = recipe.inputs || [];
-  const drain = sustainDrainForRecipe(recipe);
-  if (!drain || inputs.some(input => input.itemId === drain.itemId)) return inputs;
-  return [...inputs, { itemId: drain.itemId, amount: 0, sustain: true }];
+  const extra = [];
+  const drain = sustainDrainForRecipe(recipe, true);
+  if (drain && !inputs.some(input => input.itemId === drain.itemId))
+    extra.push({ itemId: drain.itemId, amount: 0, sustain: true });
+  const fuel = recipe.formation?.layoutFuelItem;
+  if (fuel && !inputs.some(input => input.itemId === fuel) && !extra.some(x => x.itemId === fuel))
+    extra.push({ itemId: fuel, amount: 0, sustain: true });
+  return extra.length ? [...inputs, ...extra] : inputs;
 }
 
 // selectRecipe: recipe selection heuristic.
@@ -1442,11 +1766,12 @@ function getGraphModelIndex(graph) {
     });
     net.forEach((coefficient, itemId) => pushTerm(netTermsByItem, itemId, ri, coefficient));
 
-    const drain = sustainDrainForRecipe(recipe);
+    const drain = sustainDrainForRecipe(recipe, true);
     if (drain) {
       pushTerm(drainTermsByItem, drain.itemId, ri, drain.ratePerMinute);
       itemsConsumed.add(drain.itemId);
     }
+    if (recipe.formation?.layoutFuelItem) itemsConsumed.add(recipe.formation.layoutFuelItem);
   });
 
   const index = {
@@ -2245,6 +2570,9 @@ function packBins(recipeFacilityCounts, graph, solveFn = solveLP, lite = false, 
     if (!(count > 1e-9)) return;
     const r = (graph && graph.recipeNodes.get(rid)) || recipeById[rid];
     if (!r) return;
+    // Forge layout mode: the array facility is virtual; buildPlanAggregates
+    // adds the layout plan's physical forges instead.
+    if (facilityTypeById[r.facilityId]?.virtual) return;
     if (!byFacility.has(r.facilityId)) byFacility.set(r.facilityId, []);
     byFacility.get(r.facilityId).push({ recipe: r, demand: count });
   });
@@ -2453,6 +2781,39 @@ function buildPlanAggregates(
       : bin.buildingCount;
     const effective = ceilMode ? bin.buildingCount : activitySum / recipeCount;
     addMap(facilityEffective, bin.facilityId, effective);
+  }
+
+  // Forge layout mode: the physical forges come from the layout plan (whole
+  // copies), not from the forge products' load. One bin per forge type, its
+  // segments the products made, split by output.
+  const forgePlan = forgeLayoutModeOn() ? _lastForgePlan : null;
+  if (forgePlan) {
+    const forgeRows = [...scaledCounts.entries()]
+      .map(([rid, active]) => ({ rid, active, recipe: graph?.recipeNodes.get(rid) || recipeById?.[rid] }))
+      .filter(x => x.recipe && facilityTypeById[x.recipe.facilityId]?.virtual);
+    const totalItems = forgeRows.reduce((s, x) => s + calcRate(x.recipe.outputs[0].amount, x.recipe.craftingTime) * x.active, 0);
+    ['bipolar', 'single'].forEach(kind => {
+      const fid = forgePlan.facilities[kind];
+      const physical = forgePlan.forges[kind];
+      if (!fid || !physical) return;
+      const duty = forgePlan.dutyForges[kind];
+      addMap(facilityPhysical, fid, physical);
+      addMap(facilityLoad, fid, duty);
+      addMap(facilityEffective, fid, ceilMode ? physical : duty);
+      const share = (forgePlan.forges.bipolar + forgePlan.forges.single) > 0
+        ? physical / (forgePlan.forges.bipolar + forgePlan.forges.single) : 0;
+      const segs = [];
+      const active = new Map();
+      forgeRows.forEach(x => {
+        const items = calcRate(x.recipe.outputs[0].amount, x.recipe.craftingTime) * x.active;
+        const contrib = totalItems > 0 ? physical * items / totalItems : 0;
+        segs.push({ itemId: x.recipe.outputs[0].itemId, contrib, rate: items * share, direction: 'output' });
+        active.set(x.rid, contrib);
+      });
+      facilitySegments.set(fid, [...(facilitySegments.get(fid) || []), ...segs]);
+      if (!binsByFacility.has(fid)) binsByFacility.set(fid, []);
+      binsByFacility.get(fid).push({ facilityId: fid, recipeIds: forgeRows.map(x => x.rid), buildingCount: physical, active });
+    });
   }
 
   const rawSources = window.RECIPES_DB?.rawMaterialSources || DEFAULT_RAW_MATERIAL_SOURCES;
@@ -2694,7 +3055,7 @@ function _metastorageSolveMetrics(result, variables, recipeList, meta) {
       if (input.itemId === 'item_liquid_water' || input.itemId === 'item_liquid_acid') return;
       rawCost += rate;
     });
-    const drain = sustainDrainForRecipe(recipe);
+    const drain = sustainDrainForRecipe(recipe, true);
     if (drain && forcedRawSet.has(drain.itemId)) {
       const rate = drain.ratePerMinute * active;
       addRaw(drain.itemId, rate);
@@ -3001,6 +3362,10 @@ async function runSolver(inPlace = false, pinAll = false) {
     );
     _addSourceFacilityCaps(constraints, variables, recipeList, gasPlacementVars);
   }
+  // Forge layouts are part of every solve, pinAll included: they are what
+  // converts and fuels the forge products. Space and facility caps are left
+  // out of pinAll like the other caps.
+  _lastForgeBlock = _addForgeLayoutBlock(constraints, variables, generals, recipeList, { pinAll });
 
   // Upper bounds on net production for every priced graph item.
   // Without these, a self-sustaining cycle (no raw/facility cap) makes the
@@ -3114,6 +3479,9 @@ async function runSolver(inPlace = false, pinAll = false) {
   // makes scarce whole Forge slots visible to both the main tie-break and the
   // canonical route solve, so work can move to an uncapped alternative.
   recipeList.forEach((r, ri) => {
+    // Forge layout mode: forge products run on the virtual array facility;
+    // their buildings are the layout copies, which carry their own facc.
+    if (facilityTypeById[r.facilityId]?.virtual) return;
     const physicalName = cappedFacilityUsageVars.get(ri)
       || gasPlacementVars.get(ri)
       || `x_${ri}`;
@@ -3173,13 +3541,16 @@ async function runSolver(inPlace = false, pinAll = false) {
   // latest-only scheduled, so ~40 ms extra per frame costs frames, not
   // correctness, and every number on screen is now the real one.
   const solveGenerals = generals;
-  const solveMain = (relaxed = false) => solveLPAsync({
+  // Forge layout mode: a drag frame keeps the last plan's layout copies
+  // (re-picked on release), like the Metastorage drag fast path below.
+  const forgeReuse = inPlace ? _lastForgePlan?.copiesByK : null;
+  const solveMain = (relaxed = false) => solveForgeAware({
     optimize: mainObjective,
     opType: mainOpType,
     constraints,
     variables,
     generals: relaxed ? [] : solveGenerals,
-  });
+  }, solveLPAsync, { reuse: relaxed ? null : forgeReuse });
   try {
     if (!pinAll) {
       Object.keys(variables).forEach(name => {
@@ -3355,12 +3726,31 @@ async function runSolver(inPlace = false, pinAll = false) {
       if (name === 'meta_import') v.canonobj += 1e-8 * (selectedMeta?.cost || 1);
     });
     try {
-      const r2 = await solveLPAsync({ optimize: 'canonobj', opType: 'min', constraints: canon, variables, generals: solveGenerals });
+      // Forge layouts: stay within the main result's whole copies. They
+      // already deliver the pinned outputs, and fewer always fit the region
+      // and caps; copies this mix no longer runs are dropped from the plan.
+      let canonVars = variables;
+      let canonGenerals = solveGenerals;
+      if (_lastForgeBlock) {
+        canonVars = { ...variables };
+        canonGenerals = solveGenerals.filter(g => !g.startsWith('fz_n_'));
+        // With whole fuel the copies carry fuel, so they stay exactly as built.
+        _lastForgeBlock.layouts.forEach(L => {
+          const row = `fz_fix_${L.k}`;
+          const built = Math.round(Number(result[L.n]) || 0);
+          canon[row] = forgeWholeFuelOn() ? { equal: built } : { max: built };
+          canonVars[L.n] = { ...variables[L.n], [row]: 1 };
+        });
+      }
+      const r2 = await solveForgeAware({ optimize: 'canonobj', opType: 'min', constraints: canon, variables: canonVars, generals: canonGenerals });
       if (solveGeneration !== _solverRunGeneration) return;
       if (r2 && r2.feasible) result = r2;
     } catch (e) { /* keep the weighted result */ }
   }
   const _t3 = performance.now();
+
+  // Forge layout plan (layout mode): copies, duty, area use, fuel shares.
+  _applyForgePlan(_lastForgeBlock, result, recipeList);
 
   // ─── Phase 4: Extract results ────────────────────────────────────────
   // Map each recipe's x_ri solution value to a facility count.
@@ -3419,6 +3809,7 @@ async function runSolver(inPlace = false, pinAll = false) {
     _solverDragging = inPlace;
     computeSummary();
     _solverDragging = false;
+    if (typeof refreshForgePlanIfOpen === 'function') refreshForgePlanIfOpen();
     return;
   }
 
@@ -3460,6 +3851,7 @@ async function runSolver(inPlace = false, pinAll = false) {
   computeSummary();
   _solverDragging = false;
   if (inPlace) updateSlidersInPlace(); else renderProducts();
+  if (typeof refreshForgePlanIfOpen === 'function') refreshForgePlanIfOpen();
   const _t4 = performance.now();
   const _lag = _lastInputT ? (_t4 - _lastInputT).toFixed(1) : '—';
   const perfSample = {
