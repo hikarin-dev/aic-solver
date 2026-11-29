@@ -6,10 +6,10 @@
    fuel, and one to-scale diagram per layout the plan builds, its areas
    coloured by the array type they run.
 
-   The solver splits a tier's area time freely between L, T and E; a
-   diagram shows one copy with whole areas, so that split is rounded to
-   whole areas here (largest remainder). Areas the plan leaves unused are
-   drawn idle.
+   The solver splits a tier's area time freely between L, T and E and
+   between products; which item runs in which physical area is picked here
+   (see Area assignment below), cleanest first. Areas the plan leaves unused
+   are drawn idle.
 ═══════════════════════════════════════════════════════════════ */
 
 const FP_CODE_NAME = { L: 'L-Array', T: 'T-Array', E: 'E-Array' };
@@ -32,6 +32,187 @@ function _fpProductsByType() {
   });
   Object.values(out).forEach(list => list.sort((a, b) => b.rate - a.rate));
   return out;
+}
+
+/* ── Area assignment ──────────────────────────────────────────────
+   The LP only fixes how much each array type converts on each tier. Which
+   item runs in which physical area is picked here, by a small MILP over the
+   plan's fixed rates, so production never changes. Cleanest first:
+     1. full areas: one item at the area's full rate (rollsPerArea rolls a
+        minute, times the duty under PWM);
+     2. one partial area per item and tier for what is left;
+     3. on 100 % arrays only, the leftovers of several items may share an
+        area (nothing comes back unconverted to sort out);
+     4. last resort, an area time-shared between array types: the LP allows
+        it, a build cannot, so it is drawn and counted as such.
+   Each copy of a layout then takes an even share of the full areas, and the
+   remainders fill the last copies, so most copies come out identical. */
+const FP_KIND_COST = { partial: 100, mixedFull: 101, mixed: 400, shared: 1000 };
+let _fpAssign = null;      // { plan, key, byEntry: [[{ count, areas }]] }
+let _fpRenderToken = 0;
+
+function _fpProductKey(products) {
+  return Object.entries(products).map(([id, l]) => id + ':' + l.map(p => p.rid + '=' + p.rate.toFixed(4)).join(',')).join('|');
+}
+
+// One item per area off: products of one array type share its areas, the
+// LP's split rounded to whole areas.
+async function _fpAssignFor(plan, products) {
+  const pure = typeof forgePureAreas !== 'undefined' && !!forgePureAreas;
+  const key = (pure ? 'pure|' : 'shared|') + _fpProductKey(products);
+  if (_fpAssign?.plan === plan && _fpAssign.key === key) return _fpAssign;
+  let byEntry = null;
+  if (pure) {
+    try { byEntry = await _fpSolveAssignment(plan, products); } catch (e) { byEntry = null; }
+  }
+  _fpAssign = { plan, key, byEntry: byEntry || plan.layouts.map(entry => _fpRoundedGroups(entry, products)) };
+  return _fpAssign;
+}
+
+async function _fpSolveAssignment(plan, products) {
+  const arrays = window.RECIPES_DB.forgeArrays.types;
+  const items = Object.entries(products).flatMap(([typeId, list]) => list.map(p => ({ ...p, typeId })));
+  const classes = [];
+  plan.layouts.forEach((entry, li) => {
+    const duty = plan.wholeFuel ? 1 : Math.min(1, entry.duty);
+    entry.tiers.forEach(t => classes.push({ li, proj: t.proj, perCopy: t.count, n: t.count * entry.copies, duty }));
+  });
+  const cap = (it, c) => forgeAreaRate(arrays[it.typeId], c.proj, plan.rolls) * c.duty;
+  const constraints = {}, variables = {}, generals = [];
+  classes.forEach((c, ci) => { constraints[`area_${ci}`] = { max: c.n }; });
+  items.forEach((it, i) => {
+    const tol = Math.max(1e-3, it.rate * 1e-6);
+    const lo = `out_${i}_lo`, hi = `out_${i}_hi`;
+    constraints[lo] = { min: it.rate - tol };
+    constraints[hi] = { max: it.rate + tol };
+    classes.forEach((c, ci) => {
+      const k = cap(it, c);
+      if (!(k > 0)) return;
+      const out = { [lo]: k, [hi]: k };
+      const sy = `sy_${i}_${ci}`, s1 = `sone_${i}_${ci}`, mix = `mix_${ci}_${it.typeId}`, shr = `shr_${ci}`;
+      constraints[sy] = { max: 0 };              // partial fill ≤ its area
+      constraints[s1] = { max: 1 };              // one partial area per item and tier
+      constraints[mix] ||= { max: 0 };
+      constraints[shr] ||= { max: 0 };
+      // No item needs a whole area of remainder on one tier: that would be a
+      // full area. Saying so cuts the search several-fold.
+      constraints[`mb_${i}_${ci}`] = { max: 1 };
+      constraints[`zb_${i}_${ci}`] = { max: 1 };
+      // A full area costs a hair, so ties go to fewer, higher-tier areas.
+      variables[`f_${i}_${ci}`] = { ...out, [`area_${ci}`]: 1, cost: 0.01 };
+      variables[`s_${i}_${ci}`] = { [`area_${ci}`]: 1, [sy]: -1, [s1]: 1, cost: FP_KIND_COST.partial };
+      variables[`y_${i}_${ci}`] = { ...out, [sy]: 1 };
+      variables[`m_${i}_${ci}`] = { ...out, [mix]: 1, [`mb_${i}_${ci}`]: 1 };
+      variables[`z_${i}_${ci}`] = { ...out, [shr]: 1, [`zb_${i}_${ci}`]: 1 };
+      generals.push(`f_${i}_${ci}`, `s_${i}_${ci}`);
+    });
+  });
+  classes.forEach((c, ci) => {
+    Object.keys(arrays).forEach(typeId => {
+      const row = `mix_${ci}_${typeId}`;
+      if (!constraints[row]) return;
+      const sure = forgeAreaRate(arrays[typeId], c.proj, 1) >= 1 - 1e-9;
+      variables[`mx_${ci}_${typeId}`] = { [row]: -1, [`area_${ci}`]: 1, cost: sure ? FP_KIND_COST.mixedFull : FP_KIND_COST.mixed };
+      generals.push(`mx_${ci}_${typeId}`);
+    });
+    if (constraints[`shr_${ci}`]) {
+      variables[`zs_${ci}`] = { [`shr_${ci}`]: -1, [`area_${ci}`]: 1, cost: FP_KIND_COST.shared };
+      generals.push(`zs_${ci}`);
+    }
+  });
+  if (!items.length) return null;
+  const r = await solveLPAsync({ optimize: 'cost', opType: 'min', constraints, variables, generals, options: { time_limit: 2 } });
+  if (!r?.feasible) return null;
+  const val = name => Math.max(0, Number(r[name]) || 0);
+  const part = (it, out) => ({ rid: it.rid, itemId: it.itemId, unit: it.unit, out });
+
+  // Pooled areas per tier class, then dealt to copies.
+  const slotsByClass = classes.map((c, ci) => {
+    const full = [], rest = [];
+    items.forEach((it, i) => {
+      const k = cap(it, c);
+      if (!(k > 0)) return;
+      const nf = Math.round(val(`f_${i}_${ci}`));
+      const list = [];
+      for (let j = 0; j < nf; j++) list.push({ kind: 'full', typeId: it.typeId, fill: 1, parts: [part(it, k)] });
+      if (list.length) full.push(list);
+      const y = val(`y_${i}_${ci}`);
+      if (Math.round(val(`s_${i}_${ci}`)) && y > 1e-6) rest.push({ kind: 'partial', typeId: it.typeId, fill: y, parts: [part(it, k * y)] });
+    });
+    Object.keys(arrays).forEach(typeId => {
+      const count = Math.round(val(`mx_${ci}_${typeId}`));
+      if (!count) return;
+      const inside = items.map((it, i) => ({ it, i })).filter(({ it, i }) => it.typeId === typeId && val(`m_${i}_${ci}`) > 1e-6);
+      const time = inside.reduce((s, { i }) => s + val(`m_${i}_${ci}`), 0);
+      if (!(time > 1e-6)) return;
+      const sure = forgeAreaRate(arrays[typeId], c.proj, 1) >= 1 - 1e-9;
+      for (let j = 0; j < count; j++) {
+        rest.push({ kind: sure ? 'mixed' : 'mixedPartial', typeId, fill: time / count,
+          parts: inside.map(({ it, i }) => part(it, cap(it, c) * val(`m_${i}_${ci}`) / count)) });
+      }
+    });
+    const shared = Math.round(val(`zs_${ci}`));
+    if (shared) {
+      const inside = items.map((it, i) => ({ it, i })).filter(({ i }) => val(`z_${i}_${ci}`) > 1e-6);
+      for (let j = 0; j < shared; j++) {
+        rest.push({ kind: 'shared', typeId: inside[0]?.it.typeId || null, fill: 1,
+          parts: inside.map(({ it, i }) => part(it, cap(it, c) * val(`z_${i}_${ci}`) / shared)) });
+      }
+    }
+    return { full, rest };
+  });
+
+  return plan.layouts.map((entry, li) => {
+    const copies = Array.from({ length: entry.copies }, () => new Map());
+    classes.forEach((c, ci) => {
+      if (c.li !== li) return;
+      const idx = [];
+      entry.layout.areas.forEach((a, i) => { if (a[2] === c.proj) idx.push(i); });
+      const perCopy = copies.map(() => []);
+      const { full, rest } = slotsByClass[ci];
+      const left = [];
+      full.forEach(list => {
+        const q = Math.floor(list.length / copies.length);
+        perCopy.forEach(slots => slots.push(...list.splice(0, q)));
+        left.push(...list);
+      });
+      left.push(...rest);
+      let j = copies.length - 1;
+      left.forEach(slot => {
+        while (j >= 0 && perCopy[j].length >= c.perCopy) j--;
+        if (j >= 0) perCopy[j].push(slot);
+      });
+      perCopy.forEach((slots, cj) => slots.forEach((slot, k) => { if (k < idx.length) copies[cj].set(idx[k], slot); }));
+    });
+    return _fpGroupCopies(entry, copies);
+  });
+}
+
+// Copies with the same areas drawn once, with how many there are.
+function _fpGroupCopies(entry, copies) {
+  const sig = map => [...map.entries()].sort((a, b) => a[0] - b[0])
+    .map(([i, s]) => `${i}:${s.kind}:${s.typeId}:${s.parts.map(p => p.rid + '=' + p.out.toFixed(3)).join(',')}`).join('|');
+  const groups = [];
+  copies.forEach(map => {
+    const key = sig(map);
+    const g = groups.find(x => x.key === key);
+    if (g) g.count++;
+    else groups.push({ key, count: 1, slots: map });
+  });
+  return groups.map(g => ({ count: g.count, areas: entry.layout.areas.map((a, i) => ({ x: a[0], y: a[1], proj: a[2], slot: g.slots.get(i) || null })) }));
+}
+
+// Fallback when the MILP has no answer: the LP's tier split rounded to
+// whole areas (largest remainder), products of one type sharing each area.
+function _fpRoundedGroups(entry, products) {
+  const areas = _fpAssignAreas(entry).map(a => {
+    if (!a.type) return { x: a.x, y: a.y, proj: a.proj, slot: null };
+    const list = products[a.typeId] || [];
+    const total = list.reduce((s, p) => s + p.rate, 0);
+    const parts = total > 0 ? list.map(p => ({ rid: p.rid, itemId: p.itemId, unit: p.unit, out: a.items * p.rate / total })) : [];
+    return { x: a.x, y: a.y, proj: a.proj, slot: { kind: 'rounded', typeId: a.typeId, fill: 1, parts } };
+  });
+  return [{ count: entry.copies, areas }];
 }
 
 // One copy's areas, each with the array type it shows (or null when idle).
@@ -68,33 +249,36 @@ function _fpAssignAreas(entry) {
   });
 }
 
+const FP_SLOT_NOTE = {
+  partial: 'remainder', mixed: 'mixed remainders', mixedPartial: 'mixed items',
+  shared: 'shared between arrays', rounded: '',
+};
+
 // Hover card for one area: its array and tier, and the recipes it runs scaled
-// to that area, products of one array sharing it by their share of output.
-function _fpAreaTip(entry, a, products) {
+// to that area.
+function _fpAreaTip(entry, a) {
   const fid = _lastForgePlan.facilities[entry.kind];
-  if (!a.type) {
-    return { kind: 'forgeArea', fid, title: `Unused area · ${a.proj} projection${a.proj > 1 ? 's' : ''}`, recipes: [] };
-  }
-  const tier = a.proj / (a.type.projectionsPerTier || 1);
-  const list = products[a.typeId] || [];
-  const total = list.reduce((s, p) => s + p.rate, 0);
-  const recipes = total > 0 && a.items > 0
-    ? list.map(p => [p.rid, a.items * (p.rate / total) / p.unit]).filter(([, act]) => act > 1e-9)
-    : [];
+  const projText = `${a.proj} projection${a.proj > 1 ? 's' : ''}`;
+  const slot = a.slot;
+  if (!slot) return { kind: 'forgeArea', fid, title: `Unused area · ${projText}`, recipes: [] };
+  const info = window.RECIPES_DB.forgeArrays.types[slot.typeId];
+  const tier = info ? a.proj / (info.projectionsPerTier || 1) : a.proj;
+  const chance = info ? forgeAreaRate(info, a.proj, 1) : 1;
+  const how = slot.kind === 'partial' ? `${Math.round(slot.fill * 100)}% fed` : FP_SLOT_NOTE[slot.kind];
   return {
     kind: 'forgeArea', fid,
-    title: `${FP_CODE_NAME[a.type.code] || a.type.code} T${tier} · ${a.proj} projection${a.proj > 1 ? 's' : ''}`,
-    recipes, note: 'Idle at this duty',
+    title: [info ? `${FP_CODE_NAME[info.code] || info.code} T${tier}` : 'Shared area', `${Math.round(chance * 100)}%`, projText, how].filter(Boolean).join(' · '),
+    // The chance puts a badge on the product and the feed under the input.
+    recipes: slot.parts.map(p => [p.rid, p.out / p.unit, chance]).filter(([, act]) => act > 1e-9),
   };
 }
 
-function _fpDiagram(entry, products) {
+function _fpDiagram(entry, areas) {
   const lat = window.FORGE_LAYOUTS.lattice || { pitch: 9, size: 5, offset: 3, region: 65 };
   const { pitch: P, size: S, offset: O, region: R } = lat;
-  const rolls = window.RECIPES_DB.forgeArrays.rollsPerArea;
+  const arrays = window.RECIPES_DB.forgeArrays.types;
   const tile = c => O + P * c;
   const dirs = { E: [1, 0], W: [-1, 0], N: [0, -1], S: [0, 1] };
-  const areas = _fpAssignAreas(entry);
   let s = `<rect x="0" y="0" width="${R}" height="${R}" class="fp-region"/>`;
   entry.layout.poles.forEach(([x, y, d, ok]) => {
     const [dx, dy] = dirs[d];
@@ -107,15 +291,21 @@ function _fpDiagram(entry, products) {
   });
   areas.forEach(a => {
     const tx = tile(a.x), ty = tile(a.y);
-    const code = a.type?.code || '';
-    const tier = a.type ? a.proj / (a.type.projectionsPerTier || 1) : a.proj;
-    const rate = a.type ? forgeAreaRate(a.type, a.proj, rolls) : 0;
-    const label = a.type ? `${code}${tier}` : `${a.proj}×`;
-    const tip = _fpAreaTip(entry, a, products);
+    const info = a.slot ? arrays[a.slot.typeId] : null;
+    const code = info?.code || '';
+    const tier = info ? a.proj / (info.projectionsPerTier || 1) : a.proj;
+    // Shared view: the area's full-duty rate, as before. One item per area:
+    // what this area makes, since remainder areas run below full.
+    const out = !a.slot ? 0 : a.slot.kind === 'rounded'
+      ? forgeAreaRate(info, a.proj, window.RECIPES_DB.forgeArrays.rollsPerArea)
+      : a.slot.parts.reduce((sum, p) => sum + p.out, 0);
+    const label = info ? `${code}${tier}` : `${a.proj}×`;
+    const loose = a.slot && a.slot.kind !== 'full' && a.slot.kind !== 'rounded';
+    const tip = _fpAreaTip(entry, a);
     _fpTips.push(tip);
-    s += `<g class="fp-area-g" tabindex="0" data-fp-tip="${_fpTips.length - 1}" aria-label="${_esc(tip.title)}"><rect x="${tx}" y="${ty}" width="${S}" height="${S}" rx="0.35" class="fp-area ${a.type ? 'fp-' + code : 'fp-idle'}"/>
+    s += `<g class="fp-area-g" tabindex="0" data-fp-tip="${_fpTips.length - 1}" aria-label="${_esc(tip.title)}"><rect x="${tx}" y="${ty}" width="${S}" height="${S}" rx="0.35" class="fp-area ${info ? 'fp-' + code : 'fp-idle'}${loose ? ' fp-loose' : ''}"/>
       <text x="${tx + S / 2}" y="${ty + 2.45}" class="fp-area-label">${label}</text>
-      ${a.type ? `<text x="${tx + S / 2}" y="${ty + 4.05}" class="fp-area-rate">${uvRate(rate)}</text>` : ''}</g>`;
+      ${a.slot ? `<text x="${tx + S / 2}" y="${ty + 4.05}" class="fp-area-rate">${uvRate(out)}</text>` : ''}</g>`;
   });
   const mark = entry.kind === 'bipolar' ? 'B' : 'F';
   entry.layout.forgeList.forEach(([x, y]) => {
@@ -161,9 +351,10 @@ function _fpTipInit(root) {
   document.getElementById('page-forge')?.addEventListener('scroll', () => uvOvTipHide(), { capture: true, passive: true });
 }
 
-function renderForgePlan() {
+async function renderForgePlan() {
   const root = document.getElementById('forge-plan');
   if (!root) return;
+  const token = ++_fpRenderToken;
   if (typeof uvOvTipHide === 'function') uvOvTipHide();
   _fpTips = [];
   _fpTipInit(root);
@@ -178,6 +369,21 @@ function renderForgePlan() {
   }
   const arrays = window.RECIPES_DB.forgeArrays.types;
   const products = _fpProductsByType();
+  const assign = await _fpAssignFor(plan, products);
+  if (token !== _fpRenderToken || plan !== _lastForgePlan) return;
+  _fpTips = [];
+  // Area counts by how cleanly they run, over every copy.
+  const kinds = { full: 0, partial: 0, mixed: 0, shared: 0, rounded: 0 };
+  assign.byEntry.forEach(groups => groups.forEach(g => g.areas.forEach(a => {
+    if (!a.slot) return;
+    const kind = a.slot.kind === 'mixedPartial' ? 'mixed' : a.slot.kind;
+    kinds[kind] += g.count;
+  })));
+  const loose = [
+    kinds.partial ? `${kinds.partial} partial` : '',
+    kinds.mixed ? `${kinds.mixed} mixed` : '',
+    kinds.shared ? `${kinds.shared} shared` : '',
+  ].filter(Boolean).join(' · ');
   const forgesAll = plan.forges.bipolar + plan.forges.single;
   const fullFuel = forgesAll * plan.fuelPerForge;
   const perXiragen = plan.fuel > 1e-9 ? plan.converted / plan.fuel : 0;
@@ -191,6 +397,7 @@ function renderForgePlan() {
     ${stat('Converted', `${uvRate(plan.converted)}/min`)}
     ${stat('Per Xiragen', perXiragen.toFixed(2))}
     ${stat('Regions', `${uvTrimZeros(plan.regionsUsed.toFixed(2))} / ${plan.regions}`)}
+    ${kinds.rounded ? '' : stat('Areas', `${kinds.full} full`, loose || 'one item each, no remainder')}
   </div>`;
 
   const typeRows = Object.entries(plan.byType).filter(([id, t]) => t.used > 1e-6 || products[id]?.length).map(([id, t]) => {
@@ -201,7 +408,11 @@ function renderForgePlan() {
   }).join('');
   const types = `<table class="fp-table"><thead><tr><th>Array</th><th>Products</th><th>Converted</th><th>Xiragen</th></tr></thead><tbody>${typeRows}</tbody></table>`;
 
-  const cards = plan.layouts.map(l => {
+  const cards = plan.layouts.map((l, li) => {
+    const groups = assign.byEntry[li];
+    const diagrams = groups.map(g => groups.length > 1
+      ? `<figure class="fp-copy"><figcaption class="uv-num">×${g.count}</figcaption>${_fpDiagram(l, g.areas)}</figure>`
+      : _fpDiagram(l, g.areas)).join('');
     const tierRows = l.tiers.map(t => {
       const used = Object.entries(t.used).map(([id, v]) => `<span class="fp-chip fp-${arrays[id].code}">${arrays[id].code}</span> <span class="uv-num">${uvRate(v)}</span>`).join(' ');
       return `<tr><td class="uv-num">${t.proj}</td><td class="uv-num">${t.count} × ${l.copies}</td><td>${used || '<span class="uv-muted">unused</span>'}</td></tr>`;
@@ -216,7 +427,7 @@ function renderForgePlan() {
         <span class="uv-num uv-muted">${uvRate(l.fuel)} Xiragen/min · ${uvTrimZeros((l.regionShare * l.copies).toFixed(2))} region</span>
       </header>
       <div class="fp-card-body">
-        ${_fpDiagram(l, products)}
+        ${diagrams}
         <table class="fp-table fp-tiers"><thead><tr><th>Projections</th><th>Areas</th><th>Converted per min</th></tr></thead><tbody>${tierRows}</tbody></table>
       </div>
     </section>`;
@@ -225,8 +436,11 @@ function renderForgePlan() {
   root.innerHTML = `${head}${types}
     <div class="fp-legend">
       <span><i class="fp-L"></i>L-Array</span><span><i class="fp-T"></i>T-Array</span><span><i class="fp-E"></i>E-Array</span>
-      <span><i class="fp-idle"></i>Unused area</span><span><i class="fp-forge-key"></i>Forge (B Bipolar, F single)</span>
+      <span><i class="fp-idle"></i>Unused area</span>${kinds.rounded ? '' : '<span><i class="fp-loose-key"></i>Remainder area</span>'}<span><i class="fp-forge-key"></i>Forge (B Bipolar, F single)</span>
     </div>
     <div class="fp-cards">${cards}</div>
-    <p class="fp-note">Each diagram is one copy. An area's label is its array and tier with its full-duty rate per minute. The solver may split a tier's areas between arrays in any proportion; the diagram rounds that to whole areas. Region space is the bounding box of each layout, so it never packs two full diagonals into one region.</p>`;
+    <p class="fp-note">${kinds.rounded
+      ? 'Each diagram is one copy. An area\'s label is its array and tier with its full-duty rate per minute. The solver may split a tier\'s areas between arrays in any proportion; the diagram rounds that to whole areas.'
+      : `Each diagram is one copy, or the copies that match it. An area's label is its array and tier with what it makes per minute. Areas run one item at full rate${plan.wholeFuel ? '' : ' for the duty'} wherever they can; what is left takes one partial area per item, and only 100% arrays mix items.${kinds.shared ? ' A shared area splits its time between array types, which the solver allows but a build cannot; it marks where the plan needs one more area.' : ''}`}
+      Region space is the bounding box of each layout, so it never packs two full diagonals into one region.</p>`;
 }

@@ -356,6 +356,13 @@ writes the averages into the assets:
   whole forges. The ceil-of-duty shortcut is skipped (fuel already sits on the
   integers) and the canonical solve pins the copies with `equal`, not `max`.
 
+  *One item per area* (URL `fa=1`) is display only: after the solve, the
+  Forge Plan dialog runs a small MILP over the fixed product rates that puts
+  each item on whole areas at full feed, then one remainder area per item and
+  tier, mixing items only on 100 % arrays (`_fpSolveAssignment` in
+  `forge_plan.js`). Under PWM the LP uses area time exactly, so remainders
+  may have no room and fall back to an area shared between array types.
+
   Branching on `n_k` inside the full model cost ~10× a solve, so
   `solveForgeAware` relaxes the copies, rounds `u_k` up (exact when that fits
   the region and caps), else picks whole copies in a small fuel-minimising

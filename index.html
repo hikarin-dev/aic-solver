@@ -275,10 +275,19 @@
                   <span class="tog-track"></span>
                 </label>
               </span>
+              <span class="prod-option-control forge-pure">
+                <span class="prod-option-label" title="Run each area on one item at full feed where possible, leaving one remainder area per item; only 100% arrays mix items. Off: items of one array type share its areas. Production is the same either way.">One item per area</span>
+                <label class="tog-wrap" onclick="event.stopPropagation()">
+                  <input type="checkbox" class="tog-cb" id="forge-pure-toggle" aria-label="One item per area" onchange="handleForgePureToggle()">
+                  <span class="tog-track"></span>
+                </label>
+              </span>
               <span class="forge-layout-actions">
-                <label class="prod-option-label" for="forge-regions" title="65 × 65 regions the forge layouts may use">Regions:</label>
-                <input type="number" id="forge-regions" class="num-input forge-regions" min="1" max="20" step="1" inputmode="numeric"
-                  onchange="setForgeRegions(this.value)" onkeydown="if (event.key === 'Enter') this.blur()">
+                <span class="forge-regions-field">
+                  <label class="prod-option-label" for="forge-regions" title="65 × 65 regions the forge layouts may use">Regions</label>
+                  <input type="number" id="forge-regions" class="num-input forge-regions" min="1" max="20" step="1" inputmode="numeric"
+                    onchange="setForgeRegions(this.value)" onkeydown="if (event.key === 'Enter') this.blur()">
+                </span>
                 <button type="button" class="phase-btn forge-plan-btn" onclick="switchTab('forge')" aria-haspopup="dialog">Forge plan</button>
               </span>
             </span>

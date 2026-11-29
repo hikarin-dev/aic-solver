@@ -291,7 +291,12 @@ let forgeLayoutMode = false;
 let forgeRegions = 1;
 // Whole Xiragen: each built forge burns its full 6/min even when part-idle,
 // instead of fuel being pulse-width modulated down to the duty it runs.
-let forgeWholeFuel = false;
+// On by default, as is turning layout mode on (handleForgeLayoutToggle).
+let forgeWholeFuel = true;
+// One item per area: the Forge Plan runs each area on one item at full feed
+// where it can, leaving one remainder per item (forge_plan.js). Display only:
+// production is the same either way. On by default, like whole Xiragen.
+let forgePureAreas = true;
 const FORGE_REGIONS_MAX = 20;
 function forgeLayoutsAvailable() {
   return !!window.FORGE_LAYOUTS?.layouts?.length && !!window.RECIPES_DB?.forgeArrays;
@@ -519,7 +524,7 @@ function _doSave() {
       priceOverrides: Object.fromEntries(priceProfiles.map(p => [p.id, priceOverrides(p.id)])),
       autoSolve, prioritizeUnsellable: prioritizeUnsellableOn(), outpostCost,
       autoMetaTransfer, roundUpFacilities, forgeEfficiency, forgeLayoutMode, forgeRegions, forgeWholeFuel,
-      rebuildPhase, xiraniteAsRaw, defragSources,
+      forgePureAreas, rebuildPhase, xiraniteAsRaw, defragSources,
       disabledRecipes: [...disabledRecipes],
       rawLimitSchemaVersion: RAW_LIMIT_SCHEMA_VERSION,
       recipePinSchemaVersion: RECIPE_PIN_SCHEMA_VERSION
@@ -765,7 +770,8 @@ function encodeStateToUrl() {
     if (forgeEfficiency !== FORGE_EFF.default) parts.push('fe=' + forgeEfficiency);
     if (forgeLayoutMode) parts.push('fm=1');
     if (forgeRegions !== 1) parts.push('fr=' + forgeRegions);
-    if (forgeWholeFuel) parts.push('fw=1');
+    if (!forgeWholeFuel) parts.push('fw=0');
+    if (!forgePureAreas) parts.push('fa=0');
 
     const outpostCost = parseFloat((document.getElementById('outpost-cost')?.value || '').replace(/,/g, '')) || outpostCostDefault;
     if (outpostCost) parts.push('oc=' + outpostCost);
@@ -852,7 +858,7 @@ function decodeStateFromUrl(hash = location.hash) {
     if (!hash || hash.length <= 1) return false;
     const map = _hashParams(hash);
     // Require at least one recognised side-pane key (also rejects old #s= base64 URLs)
-    if (!map.t && !map.rl && !map.fl && !map.b && !map.dr && !map.dp && !map.pp && !map.pr && map.as === undefined && map.mt === undefined && map.c === undefined && !map.oc && map.fe === undefined && map.fm === undefined && map.fr === undefined && map.fw === undefined) return false;
+    if (!map.t && !map.rl && !map.fl && !map.b && !map.dr && !map.dp && !map.pp && !map.pr && map.as === undefined && map.mt === undefined && map.c === undefined && !map.oc && map.fe === undefined && map.fm === undefined && map.fr === undefined && map.fw === undefined && map.fa === undefined) return false;
 
     // A link without `dr` describes an all-recipes-enabled build, so this has to
     // clear any filter already in effect rather than leave it standing. An index
@@ -904,7 +910,8 @@ function decodeStateFromUrl(hash = location.hash) {
     forgeEfficiency = map.fe != null ? clampForgeEff(map.fe) : FORGE_EFF.default;
     forgeLayoutMode = map.fm === '1';
     forgeRegions = map.fr != null ? clampForgeRegions(map.fr) : 1;
-    forgeWholeFuel = map.fw === '1';
+    forgeWholeFuel = map.fw !== '0';
+    forgePureAreas = map.fa !== '0';
     syncForgeEfficiency();
 
     if (map.oc != null) outpostCostDefault = parseFloat(map.oc) || 0;
@@ -958,7 +965,8 @@ function _applyStateSnapshot(s) {
   forgeEfficiency = s.forgeEfficiency != null ? clampForgeEff(s.forgeEfficiency) : FORGE_EFF.default;
   forgeLayoutMode = !!s.forgeLayoutMode;
   forgeRegions = s.forgeRegions != null ? clampForgeRegions(s.forgeRegions) : 1;
-  forgeWholeFuel = !!s.forgeWholeFuel;
+  forgeWholeFuel = s.forgeWholeFuel !== false;
+  forgePureAreas = s.forgePureAreas !== false;
   syncForgeEfficiency();
   const tog = document.getElementById('auto-solve-toggle');
   if (tog) tog.checked = s.autoSolve !== false;
@@ -2167,6 +2175,8 @@ function renderForgeLayoutControls() {
   if (regions && document.activeElement !== regions) regions.value = forgeRegions;
   const whole = document.getElementById('forge-whole-fuel-toggle');
   if (whole) whole.checked = forgeWholeFuel;
+  const pure = document.getElementById('forge-pure-toggle');
+  if (pure) pure.checked = forgePureAreas;
   document.querySelector('.forge-eff-row')?.classList.toggle('is-off', forgeLayoutMode);
   ['forge-eff', 'forge-eff-num'].forEach(id => {
     const el = document.getElementById(id);
@@ -2183,13 +2193,22 @@ function _forgeSettingChanged() {
   renderAll();
   if (autoSolveOn()) runSolver(); else runSolver(false, true);
 }
+// Turning layout mode on starts its options at their defaults, on.
 function handleForgeLayoutToggle() {
   forgeLayoutMode = !!document.getElementById('forge-layout-toggle')?.checked;
+  if (forgeLayoutMode) { forgeWholeFuel = true; forgePureAreas = true; }
+  renderForgeLayoutControls();
   _forgeSettingChanged();
 }
 function handleForgeWholeFuelToggle() {
   forgeWholeFuel = !!document.getElementById('forge-whole-fuel-toggle')?.checked;
   _forgeSettingChanged();
+}
+// Only the Forge Plan's area layout changes, so no re-solve.
+function handleForgePureToggle() {
+  forgePureAreas = !!document.getElementById('forge-pure-toggle')?.checked;
+  saveStateNow();
+  refreshForgePlanIfOpen();
 }
 function setForgeRegions(v) {
   const n = clampForgeRegions(v);
@@ -2569,15 +2588,22 @@ const RECIPE_SLOT_MIN = 2;
 // One ingredient/product slot, mirroring the in-game formula card: square tile,
 // count in the corner, rarity bar along the bottom edge. `fmtAmount` formats
 // the count (the Summary's building hover card passes per-minute rates).
+// A slot is the game's tile: the amount along its bottom, a rolled item's
+// chance in its top-right corner. `feed` (forge array inputs) is the rate the
+// belt must carry for the chance to deliver `amount`; what fails its roll
+// comes back out as the same item, so the tile itself shows the net amount.
 function _recipeSlotsHTML(list, fmtAmount = _fmtN) {
   const slots = (list || []).map(io => {
     const it = itemById[io.itemId];
     const icon = itemIconHTML(it, 'rcp-slot-img');
-    // A random byproduct carries its expected amount; say so on hover.
-    const title = (it?.name || io.itemId)
-      + (io.chance > 0 ? ` (${Math.round(io.chance * 100)}% chance, average shown)` : '');
-    return `<span class="rcp-slot ${rarityClass(it)}" title="${_esc(title)}">`
-      + `${icon}<span class="rcp-slot-n">${fmtAmount(io.amount)}</span></span>`;
+    // A rolled item carries its expected amount; say so on hover.
+    const title = (it?.name || io.itemId) + (io.chance > 0 && io.chance < 1 ? ' (average shown)' : '');
+    const pct = io.chance > 0 ? `<span class="rcp-slot-pct">${Math.round(io.chance * 100)}%</span>` : '';
+    const tile = `<span class="rcp-slot ${rarityClass(it)}" title="${_esc(title)}">`
+      + `${icon}<span class="rcp-slot-n">${fmtAmount(io.amount)}</span>${pct}</span>`;
+    return io.feed > 0
+      ? `<span class="rcp-slot-col">${tile}<span class="rcp-slot-feed">${fmtAmount(io.feed)}/min</span></span>`
+      : tile;
   });
   while (slots.length < RECIPE_SLOT_MIN) slots.push('<span class="rcp-slot rcp-slot-empty"></span>');
   return slots.join('');
@@ -3045,6 +3071,7 @@ function saveSnapshot() {
       forgeLayoutMode,
       forgeRegions,
       forgeWholeFuel,
+      forgePureAreas,
       rebuildPhase,
       xiraniteAsRaw,
       defragSources,
@@ -3083,7 +3110,8 @@ function loadSnapshot(id) {
   forgeEfficiency = snap.state.forgeEfficiency != null ? clampForgeEff(snap.state.forgeEfficiency) : FORGE_EFF.default;
   forgeLayoutMode = !!snap.state.forgeLayoutMode;
   forgeRegions = snap.state.forgeRegions != null ? clampForgeRegions(snap.state.forgeRegions) : 1;
-  forgeWholeFuel = !!snap.state.forgeWholeFuel;
+  forgeWholeFuel = snap.state.forgeWholeFuel !== false;
+  forgePureAreas = snap.state.forgePureAreas !== false;
   syncForgeEfficiency();
   setDisabledRecipes(snap.state.disabledRecipes);
   if (snap.state.outpostCost != null) outpostCostDefault = snap.state.outpostCost;

@@ -2110,19 +2110,26 @@ let _ovTipPinned = false;  // opened by keyboard or tap: pointer-leave keeps it
 // The graph's copy first, as the flow model and the packer read it.
 const uvRecipeOf = rid => _lastGraph?.recipeNodes?.get(rid) || recipeById[rid];
 
-function uvOvTipRecipe(rid, active, count = '') {
+// `chance`: a forge array's roll chance. Its products wear it, and its inputs
+// show the feed it takes, amount / chance.
+function uvOvTipRecipe(rid, active, count = '', chance = 0) {
   const r = uvRecipeOf(rid);
   if (!r) return '';
   const t = r.craftingTime || 1;
   const perMin = list => (list || []).map(io => ({ ...io, amount: calcRate(io.amount, t) * active }));
+  const inputs = perMin(r.inputs), outputs = perMin(r.outputs);
+  if (chance > 0) {
+    inputs.forEach(io => { io.feed = io.amount / chance; });
+    outputs.forEach(io => { io.chance = chance; });
+  }
   const drain = sustainDrainForRecipe(r);
   const drainRate = drain ? drain.ratePerMinute * active : 0;
   return `<div class="rcp-card">
       <div class="rcp-card-title"><span>${_esc(recipeDisplayName(r))}</span>${count ? `<span class="uv-num">×${count}</span>` : ''}</div>
       <div class="rcp-card-body">
-        <span class="rcp-slots">${_recipeSlotsHTML(perMin(r.inputs), uvRate)}</span>
+        <span class="rcp-slots">${_recipeSlotsHTML(inputs, uvRate)}</span>
         <span class="rcp-conv"><span class="rcp-arrow">&#9656;&#9656;&#9656;</span><span class="rcp-time">${_fmtN(t)}s</span></span>
-        <span class="rcp-slots">${_recipeSlotsHTML(perMin(r.outputs), uvRate)}</span>
+        <span class="rcp-slots">${_recipeSlotsHTML(outputs, uvRate)}</span>
       </div>
       ${drainRate > 1e-9 ? `<div class="ov-tip-note">+ ${itemIconHTML(drain.itemId, 'uv-ico-s')}<span class="uv-num">${uvRate(drainRate)}</span> ${_esc(itemById[drain.itemId]?.name || drain.itemId)} sustain drain</div>` : ''}
     </div>`;
@@ -2148,7 +2155,7 @@ function uvOvTipHTML(d) {
   // A projection area in the Forge Plan dialog (forge_plan.js): what it
   // converts per minute, one card per product, with its share of the fuel.
   if (d.kind === 'forgeArea') {
-    const cards = d.recipes.map(([rid, a]) => uvOvTipRecipe(rid, a)).join('');
+    const cards = d.recipes.map(([rid, a, chance]) => uvOvTipRecipe(rid, a, '', chance)).join('');
     return `<div class="ov-tip-head">${uvFacIconHTML(d.fid, 'uv-ico-s')}<span>${_esc(d.title)}</span>`
       + `<span class="ov-tip-unit">per minute</span></div>`
       + (cards || `<div class="ov-tip-note">${_esc(d.note || 'Unused in this plan')}</div>`);
