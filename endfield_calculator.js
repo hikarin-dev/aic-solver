@@ -924,6 +924,10 @@ function decodeStateFromUrl(hash = location.hash) {
 
 const VISITED_KEY = 'epc_visited';
 const VERSION_KEY  = 'epc_version';
+// Set once forge layouts have been switched on for this browser (see
+// loadState): saves from before they left beta come back with them on, once,
+// and a user who turns them off afterwards keeps that choice.
+const FORGE_LAYOUT_ON_KEY = 'epc_forge_layouts_on';
 // The app version is the game version the data was scraped from
 // (recipes.json "gameVersion", written by extract_recipes.py from the dump's
 // time_version_* windows). The fallback covers assets generated before that
@@ -1119,6 +1123,7 @@ async function loadState() {
     localStorage.setItem(VERSION_KEY, APP_VERSION);
     localStorage.setItem(VISITED_KEY, '1');
     regionStash = {};   // every region starts over from this version's defaults
+    localStorage.setItem(FORGE_LAYOUT_ON_KEY, '1');   // the default config has them on
     try {
       const data = await loadInitConfig();
       if (data?.config) decodeStateFromUrl(data.config);
@@ -1130,6 +1135,15 @@ async function loadState() {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) _applyStateSnapshot(JSON.parse(raw));
   } catch (e) {}
+  // Forge layouts left beta on by default; a save from before then has them
+  // off only because they were. Turn them on once, with their options.
+  if (!localStorage.getItem(FORGE_LAYOUT_ON_KEY)) {
+    localStorage.setItem(FORGE_LAYOUT_ON_KEY, '1');
+    forgeLayoutMode = true;
+    forgeWholeFuel = true;
+    forgePureAreas = true;
+    syncForgeEfficiency();
+  }
 }
 
 /* LP adapter (isHighsReady, setHighsInstance, compileLP, solveLP) → solver_pipeline.js § 1 */
