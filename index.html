@@ -486,6 +486,22 @@
       <div class="mat-page-head">
         <span class="panel-title" id="forge-title">Forge Plan</span>
         <span class="page-head-hint">Forges of Luminance built from solved layouts</span>
+        <span class="fp-head-opts">
+          <span class="prod-option-control">
+            <span class="prod-option-label">Whole Xiragen (6/min per forge)</span>
+            <label class="tog-wrap">
+              <input type="checkbox" class="tog-cb" id="fp-whole-fuel-toggle" aria-label="Whole Xiragen, 6 per minute per forge" onchange="handleForgeWholeFuelToggle(this)">
+              <span class="tog-track"></span>
+            </label>
+          </span>
+          <span class="prod-option-control forge-pure">
+            <span class="prod-option-label">One item per area</span>
+            <label class="tog-wrap">
+              <input type="checkbox" class="tog-cb" id="fp-pure-toggle" aria-label="One item per area" onchange="handleForgePureToggle(this)">
+              <span class="tog-track"></span>
+            </label>
+          </span>
+        </span>
         <button type="button" class="modal-close" onclick="switchTab('main')" aria-label="Close">✕</button>
       </div>
       <div class="modal-body">

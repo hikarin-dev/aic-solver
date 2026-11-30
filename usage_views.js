@@ -504,6 +504,9 @@ function renderUsageToolbar() {
     el.innerHTML = `
       <div class="tabs uv-tabs" role="tablist" aria-label="Usage view">
         ${USAGE_VIEW_IDS.map(v => `<button type="button" class="tab" role="tab" data-usage-view="${v}" onclick="setUsageView('${v}')">${USAGE_VIEW_LABELS[v]}</button>`).join('')}
+      </div>
+      <div class="tabs uv-forge-tab" id="uv-forge-tab" hidden>
+        <button type="button" class="tab" onclick="switchTab('forge')" aria-haspopup="dialog">Forge plan</button>
       </div>`;
     const round = document.getElementById('usage-round');
     if (round) round.innerHTML = `
@@ -523,6 +526,8 @@ function renderUsageToolbar() {
   });
   const tog = document.getElementById('round-facilities-toggle');
   if (tog) tog.checked = roundUpFacilities;
+  const forgeTab = document.getElementById('uv-forge-tab');
+  if (forgeTab) forgeTab.hidden = !(forgeLayoutMode && forgeLayoutsAvailable());
 }
 
 // One thin row above every tab: money on the left, buildings and power on
@@ -1105,8 +1110,9 @@ function uvTreeFocus(key) {
     ? uvItemDetailHTML(model, id, edges.filter(e => e.to === id), edges.filter(e => e.from === id),
       same ? `<div class="uv-muted">Also in ${same} other branch${same > 1 ? 'es' : ''} (purple).</div>` : '')
     : '';
+  // A top-level row's path is just the item the heading below names.
   bar.innerHTML = `${pinned ? '<p class="uv-fb-pin">Pinned. Click the row again, or press Esc, to let go.</p>' : ''}`
-    + `<div class="ug-sec"><h4>Path</h4><div class="uv-crumbs">${crumbs}</div></div>${detail}`;
+    + `${chain.length > 1 ? `<div class="ug-sec"><h4>Path</h4><div class="uv-crumbs">${crumbs}</div></div>` : ''}${detail}`;
 }
 
 
@@ -1818,6 +1824,39 @@ function uvRenderInspector(stage, id) {
   uvBindInspectorLegend(stage, el, model);
 }
 
+// How an item is made, in the Buildings chip card's style: per building type
+// its count and power, then each recipe it runs scaled to this plan (per
+// minute). A raw material shows its pickup instead. A building with one
+// recipe leaves out the recipe's name: the heading above already names it.
+function uvItemRecipesHTML(n) {
+  const head = (fid, count) => {
+    const power = count * (facilityTypeById[fid]?.power || 0);
+    return `<div class="ov-tip-head">${uvFacIconHTML(fid, 'uv-ico-s')}<span class="uv-rcp-fac">${_esc(facilityTypeById[fid]?.name || fid)}</span>`
+      + `<span class="uv-num">×${uvCount(count)}</span>${power > 0 ? `<span class="uv-rcp-pow">· ${uvPower(power)}</span>` : ''}<span class="ov-tip-unit">per minute</span></div>`;
+  };
+  // Tiles are sized to share the column's width, so each card says how many
+  // tiles (empty slots included) its row holds.
+  const sized = card => card.replace('<div class="rcp-card">',
+    `<div class="rcp-card" style="--n:${(card.match(/class="rcp-slot /g) || []).length || 4}">`);
+  if (n.raw) {
+    const [pick] = uvRawPickup(n, n.supply);
+    return pick ? `<div class="uv-rcp">${head(pick[0], pick[1])}${sized(uvOvTipFlow({ kind: 'source', itemId: n.id, rate: n.supply }, false))}</div>` : '';
+  }
+  const byFac = new Map();
+  n.producers.forEach(({ r }) => {
+    const runs = byFac.get(r.facilityId) || new Map();
+    runs.set(r.rid, (runs.get(r.rid) || 0) + r.active);
+    byFac.set(r.facilityId, runs);
+  });
+  return [...byFac].map(([fid, runs]) => {
+    const list = [...runs].sort((a, b) => b[1] - a[1]);
+    return { fid, list, total: list.reduce((s, [, a]) => s + a, 0) };
+  }).sort((a, b) => b.total - a.total).map(({ fid, list, total }) => {
+    const many = list.length > 1;
+    return `<div class="uv-rcp">${head(fid, total)}${list.map(([rid, a]) => sized(uvOvTipRecipe(rid, a, many ? uvCount(a) : '', 0, many, true))).join('')}</div>`;
+  }).join('');
+}
+
 // What one item is: its buildings, what it's made from and feeds, which
 // outputs it ends up in, and its raw cost. Shared by the Graph and Tree
 // details columns. `note` goes under the heading.
@@ -1829,11 +1868,21 @@ function uvItemDetailHTML(model, id, inList, outList, note = '') {
   const outEdges = outList.slice().sort((a, b) => b.rate - a.rate);
   const kindTag = e => e.kind === 'byproduct' ? '<span class="uv-tag by">byproduct</span>' : e.kind === 'catalyst' ? '<span class="uv-tag by">catalyst</span>' : '';
   let head = '', body = '';
+  const recipes = n ? uvItemRecipesHTML(n) : '';
   if (n) {
-      const facs = n.raw ? uvRawPickup(n, n.supply) : uvProducerFacilities(n);
-      const facLine = facs.map(([fid, c]) => `${_esc(facilityTypeById[fid]?.name || fid)} ×${uvCount(c)}`).join(', ');
-      const power = n.producers.reduce((s, { r }) => s + r.active * (facilityTypeById[r.facilityId]?.power || 0), 0);
-      head = `<div class="uv-muted">${facLine ? `${facLine}${power ? ` · ${uvPower(power)}` : ''} · ` : ''}<span class="uv-num">${uvRate(n.out)}/min</span></div>
+      // The recipe cards give the buildings, power and what they make; the
+      // line under the name is left only for a total the cards don't add up to
+      // (byproducts, Metastorage).
+      let summary = '';
+      if (!recipes) {
+        const facs = n.raw ? uvRawPickup(n, n.supply) : uvProducerFacilities(n);
+        const facLine = facs.map(([fid, c]) => `${_esc(facilityTypeById[fid]?.name || fid)} ×${uvCount(c)}`).join(', ');
+        summary = `${facLine ? `${facLine} · ` : ''}<span class="uv-num">${uvRate(n.out)}/min</span>`;
+      } else {
+        const made = n.raw ? n.supply : n.producers.reduce((s, p) => s + p.rate, 0);
+        if (Math.abs(n.out - made) > USAGE_EPS) summary = `<span class="uv-num">${uvRate(n.out)}/min</span> in all`;
+      }
+      head = `${summary ? `<div class="uv-muted">${summary}</div>` : ''}
         ${n.raw && uvRawCap(id) != null ? `<div>Cap ${uvCapMeter(id, n.supply)}</div>` : ''}
         ${n.byGen > USAGE_EPS ? `<div class="uv-muted">${uvRate(n.byGen)}/min arrives free as a byproduct.</div>` : ''}
         ${n.imported > USAGE_EPS ? `<div class="uv-muted">${uvRate(n.imported)}/min comes from Metastorage.</div>` : ''}
@@ -1849,7 +1898,7 @@ function uvItemDetailHTML(model, id, inList, outList, note = '') {
   return `<div class="ug-sec">
       <h3>${uvIconHTML(model, id)}<span>${_esc(info.name)}</span></h3>
       ${head}${note}
-    </div>${body}`;
+    </div>${recipes ? `<div class="ug-sec uv-rcps">${recipes}</div>` : ''}${body}`;
 }
 
 function uvBindInspectorLegend(stage, el, model) {
@@ -2112,7 +2161,9 @@ const uvRecipeOf = rid => _lastGraph?.recipeNodes?.get(rid) || recipeById[rid];
 
 // `chance`: a forge array's roll chance. Its products wear it, and its inputs
 // show the feed it takes, amount / chance.
-function uvOvTipRecipe(rid, active, count = '', chance = 0) {
+// `toggle`: the Recipes dialog's on/off switch at the card's end, for the
+// details columns (the hover card can't be clicked).
+function uvOvTipRecipe(rid, active, count = '', chance = 0, titled = true, toggle = false) {
   const r = uvRecipeOf(rid);
   if (!r) return '';
   const t = r.craftingTime || 1;
@@ -2125,24 +2176,28 @@ function uvOvTipRecipe(rid, active, count = '', chance = 0) {
   const drain = sustainDrainForRecipe(r);
   const drainRate = drain ? drain.ratePerMinute * active : 0;
   return `<div class="rcp-card">
-      <div class="rcp-card-title"><span>${_esc(recipeDisplayName(r))}</span>${count ? `<span class="uv-num">×${count}</span>` : ''}</div>
+      ${titled ? `<div class="rcp-card-title"><span>${_esc(recipeDisplayName(r))}</span>${count ? `<span class="uv-num">×${count}</span>` : ''}</div>` : ''}
       <div class="rcp-card-body">
         <span class="rcp-slots">${_recipeSlotsHTML(inputs, uvRate)}</span>
         <span class="rcp-conv"><span class="rcp-arrow">&#9656;&#9656;&#9656;</span><span class="rcp-time">${_fmtN(t)}s</span></span>
         <span class="rcp-slots">${_recipeSlotsHTML(outputs, uvRate)}</span>
+        ${toggle && recipeById[rid] ? `<label class="tog-wrap rcp-card-tog" title="Disable this recipe">
+          <input type="checkbox" class="tog-cb" checked aria-label="${_esc(`Use ${recipeDisplayName(r)}`)}" onchange="toggleRecipeEnabled(${_esc(JSON.stringify(rid))}, this.checked)">
+          <span class="tog-track"></span>
+        </label>` : ''}
       </div>
       ${drainRate > 1e-9 ? `<div class="ov-tip-note">+ ${itemIconHTML(drain.itemId, 'uv-ico-s')}<span class="uv-num">${uvRate(drainRate)}</span> ${_esc(itemById[drain.itemId]?.name || drain.itemId)} sustain drain</div>` : ''}
     </div>`;
 }
 
 // A pickup or a fuel: no recipe, so the item goes on the side it flows to.
-function uvOvTipFlow(d) {
+function uvOvTipFlow(d, titled = true) {
   const slot = _recipeSlotsHTML([{ itemId: d.itemId, amount: d.rate }], uvRate);
   const none = _recipeSlotsHTML([]);
   const burned = d.kind === 'power';
   const name = d.kind === 'source' ? rawMaterialDisplayName(d.itemId) : itemById[d.itemId]?.name || d.itemId;
   return `<div class="rcp-card">
-      <div class="rcp-card-title"><span>${_esc(name)}</span></div>
+      ${titled ? `<div class="rcp-card-title"><span>${_esc(name)}</span></div>` : ''}
       <div class="rcp-card-body">
         <span class="rcp-slots">${burned ? slot : none}</span>
         <span class="rcp-conv"><span class="rcp-arrow">&#9656;&#9656;&#9656;</span><span class="rcp-time">${burned ? 'burned' : d.kind === 'source' ? 'picked up' : 'made'}</span></span>

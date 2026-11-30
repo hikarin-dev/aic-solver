@@ -2176,16 +2176,23 @@ function renderForgeLayoutControls() {
   if (opts) opts.hidden = !forgeLayoutMode;
   const regions = document.getElementById('forge-regions');
   if (regions && document.activeElement !== regions) regions.value = forgeRegions;
-  const whole = document.getElementById('forge-whole-fuel-toggle');
-  if (whole) whole.checked = forgeWholeFuel;
+  // The same two switches sit in Advanced Settings and the Forge Plan header.
+  ['forge-whole-fuel-toggle', 'fp-whole-fuel-toggle'].forEach(id => {
+    const whole = document.getElementById(id);
+    if (whole) whole.checked = forgeWholeFuel;
+  });
   // One item per area counts whole areas at full feed. Under PWM every area
   // slows with its forge's duty, so it needs Whole Xiragen.
-  const pure = document.getElementById('forge-pure-toggle');
-  if (pure) {
+  ['forge-pure-toggle', 'fp-pure-toggle'].forEach(id => {
+    const pure = document.getElementById(id);
+    if (!pure) return;
     pure.checked = forgePureAreas && forgeWholeFuel;
     pure.disabled = !forgeWholeFuel;
     pure.closest('.forge-pure')?.classList.toggle('is-off', !forgeWholeFuel);
-  }
+  });
+  // The Forge plan button beside the result tabs, while layout mode is on.
+  const tabBtn = document.getElementById('uv-forge-tab');
+  if (tabBtn) tabBtn.hidden = !(forgeLayoutMode && forgeLayoutsAvailable());
   document.querySelector('.forge-eff-row')?.classList.toggle('is-off', forgeLayoutMode);
   ['forge-eff', 'forge-eff-num'].forEach(id => {
     const el = document.getElementById(id);
@@ -2209,13 +2216,16 @@ function handleForgeLayoutToggle() {
   renderForgeLayoutControls();
   _forgeSettingChanged();
 }
-function handleForgeWholeFuelToggle() {
-  forgeWholeFuel = !!document.getElementById('forge-whole-fuel-toggle')?.checked;
+// `el`: the switch that changed (Advanced Settings or the Forge Plan header).
+function handleForgeWholeFuelToggle(el = document.getElementById('forge-whole-fuel-toggle')) {
+  forgeWholeFuel = !!el?.checked;
+  renderForgeLayoutControls();
   _forgeSettingChanged();
 }
 // A solver constraint (whole areas per item), so it re-solves.
-function handleForgePureToggle() {
-  forgePureAreas = !!document.getElementById('forge-pure-toggle')?.checked;
+function handleForgePureToggle(el = document.getElementById('forge-pure-toggle')) {
+  forgePureAreas = !!el?.checked;
+  renderForgeLayoutControls();
   _forgeSettingChanged();
 }
 function setForgeRegions(v) {

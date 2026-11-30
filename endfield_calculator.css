@@ -45,6 +45,7 @@
   /* Recipe card geometry — every card holds identical furniture (two ingredient
      slots, conversion block, two product slots, switch), so its width is a
      constant rather than something to measure at runtime. */
+  --uv-details-w: 18rem;                             /* Tree and Graph details column */
   --rcp-slot: 2.0625rem;                             /* one square tile */
   --rcp-side: calc(2 * var(--rcp-slot) + 0.2rem);    /* two tiles + their gap */
   --rcp-card-w: calc(2 * var(--rcp-side) + 2.4rem + 1.75rem + 0.9rem + 0.6rem + 2px);
@@ -640,19 +641,46 @@ header.top-nav {
 .ov-tip-head { display: flex; align-items: center; gap: 0.3125rem; font-size: 0.6875rem; color: var(--text2); white-space: nowrap; }
 .ov-tip-head .uv-num { color: var(--text); font-weight: 600; }
 .ov-tip-unit { margin-left: auto; padding-left: 1rem; color: var(--text3); }
-.ov-tip .rcp-card-title { display: flex; gap: 0.5rem; white-space: normal; }
-.ov-tip .rcp-card-title .uv-num { margin-left: auto; color: var(--text); white-space: nowrap; }
-.ov-tip .rcp-card-body { width: auto; }
+:is(.ov-tip, .uv-rcp) .rcp-card-title { display: flex; gap: 0.5rem; white-space: normal; }
+:is(.ov-tip, .uv-rcp) .rcp-card-title .uv-num { margin-left: auto; color: var(--text); white-space: nowrap; }
+:is(.ov-tip, .uv-rcp) .rcp-card-body { width: auto; }
 /* Rates run to five digits and beyond, longer than a tile is wide, so here a
    tile widens to its count. Tiles top-align so a feed line under an input
    leaves the arrow level with the tiles. */
-.ov-tip .rcp-card-body { align-items: flex-start; }
-.ov-tip .rcp-slots { flex-wrap: nowrap; align-items: flex-start; }
-.ov-tip .rcp-slot:not(.rcp-slot-empty) { width: auto; min-width: var(--rcp-slot); }
-.ov-tip .rcp-conv { width: auto; min-width: 2.4rem; height: var(--rcp-slot); }
-.ov-tip .rcp-time { white-space: nowrap; }
+:is(.ov-tip, .uv-rcp) .rcp-card-body { align-items: flex-start; }
+:is(.ov-tip, .uv-rcp) .rcp-slots { flex-wrap: nowrap; align-items: flex-start; }
+:is(.ov-tip, .uv-rcp) .rcp-slot:not(.rcp-slot-empty) { width: auto; min-width: var(--rcp-slot); }
+:is(.ov-tip, .uv-rcp) .rcp-conv { width: auto; min-width: 2.4rem; height: var(--rcp-slot); }
+:is(.ov-tip, .uv-rcp) .rcp-time { white-space: nowrap; }
 .ov-tip-note { display: flex; align-items: center; gap: 0.25rem; padding: 0.25rem 0.15rem 0; font-size: 0.625rem; color: var(--text3); }
 .ov-tip-note .uv-num { color: var(--text2); }
+
+/* The same cards on top of the Tree and Graph details columns. The tiles
+   share out the column's width (--n is the card's tile count, set in
+   usage_views.js), so a recipe fills its box on one row in a narrow column
+   and a wide one alike; the counts grow with the tiles. A long building name
+   trims. */
+.uv-rcps { gap: 0.625rem; }
+.uv-rcp { display: flex; flex-direction: column; gap: 0.375rem; container-type: inline-size; }
+/* Fixed parts: padding 1rem, border, arrow 2.75rem, two gaps 1rem, and a
+   0.25rem gap after every tile; plus the on/off switch and its gap where the
+   card has one. */
+.uv-rcp .rcp-card { --tog: 0rem; --rcp-slot: clamp(2rem, (100cqi - 4.5rem - 2px - var(--tog)) / var(--n, 4) - 0.25rem, 5rem); }
+.uv-rcp .rcp-card:has(.rcp-card-tog) { --tog: 2.25rem; }
+.uv-rcp .rcp-card-tog { align-self: center; }
+/* Where the tiles reach their largest size the box hugs them, centred. */
+.uv-rcp .rcp-card-body { width: fit-content; max-width: 100%; margin-inline: auto; gap: 0.5rem; padding: 0.5rem; }
+.uv-rcp .rcp-slots { gap: 0.25rem; }
+.uv-rcp .rcp-slot-n { font-size: clamp(0.625rem, calc(var(--rcp-slot) * 0.26), 1rem); }
+.uv-rcp .rcp-slot-pct { font-size: clamp(0.5625rem, calc(var(--rcp-slot) * 0.2), 0.75rem); }
+.uv-rcp .rcp-arrow { font-size: 0.8125rem; }
+.uv-rcp .rcp-time { font-size: 0.6875rem; }
+.uv-rcp .rcp-conv { min-width: 2.75rem; }
+.uv-rcp .ov-tip-head { min-width: 0; font-size: 0.75rem; }
+.uv-rcp-fac { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.uv-rcp .ov-tip-head .uv-num, .uv-rcp-pow, .uv-rcp .ov-tip-unit { flex-shrink: 0; }
+.uv-rcp-pow { color: var(--text3); }
+.uv-rcp .ov-tip-unit { padding-left: 0.5rem; }
 
 /* Balance and Metastorage (left column). */
 .ov-bal, .ov-meta { display: flex; align-items: center; gap: 0.4375rem; min-height: 1.625rem; font-size: 0.75rem; }
@@ -746,9 +774,12 @@ header.top-nav {
 /* Long names (the filled bottles differ only at the end) wrap rather than
    end in identical ellipses. */
 #price-config-list .item-name { white-space: normal; overflow-wrap: break-word; line-height: 1.3; }
+/* At least as tall as the ✕ and its margins, so a header of plain text
+   (Forge Plan) holds the button inside it, centred on its row. */
 .page.modal .mat-page-head {
   flex: none;
   position: relative;
+  min-height: calc(3rem + 1px);
   padding: 0.625rem 3rem 0.625rem 1rem;
   background: var(--bg-raised);
   border-bottom: 1px solid var(--border);
@@ -2906,7 +2937,11 @@ tr:hover td { background: rgba(255,255,255,.02); }
   gap: 0.5rem 0.75rem;
   flex-wrap: wrap;
 }
-.usage-toolbar .uv-tabs { margin-left: 0; }
+.usage-toolbar .uv-tabs, .usage-toolbar .uv-forge-tab { margin-left: 0; }
+.usage-toolbar .uv-forge-tab[hidden] { display: none; }
+/* Forge Plan header: its two quick switches, after the hint. */
+.fp-head-opts { display: flex; flex-wrap: wrap; align-items: center; gap: 0.375rem 1rem; margin-left: auto; }
+.fp-head-opts .prod-option-control { gap: 0.5rem; }
 .usage-toolbar .uv-round { margin-left: auto; cursor: pointer; }
 .usage-view { min-width: 0; }
 #ws-summary[hidden] { display: none !important; }
@@ -2971,12 +3006,11 @@ tr:hover td { background: rgba(255,255,255,.02); }
 
 /* Tree — the list at a readable width (numbers sit right after the names, not
    a screen away) with the row details docked beside it, as in Graph. */
-/* The details column follows the workspace's width with no steps: 12.5rem
-   on a narrow one, easing to 15rem, held there while the list grows, then
-   widening one rem per rem to 24rem while the list holds its width. */
+/* The details column is the Graph's (.ug-inspector) width, so the two views'
+   details read the same; the list takes the rest. */
 .uv-tree-body {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) clamp(12.5rem, max(min(15rem, 50cqi - 9.5rem), 100cqi - 54rem), 24rem);
+  grid-template-columns: minmax(0, 1fr) var(--uv-details-w);
   min-height: 0;
 }
 /* Its rows drop columns by the tree's own width (container `uvtree`).
@@ -3162,14 +3196,14 @@ button.uv-toggle:hover .uv-caret { color: var(--text); }
 .ug-mm-view { fill: none; stroke: var(--accent); stroke-width: 2; vector-effect: non-scaling-stroke; }
 .ug-stage.no-minimap .ug-minimap { display: none; }
 .ug-inspector {
-  flex: 0 0 18rem; min-height: 0; max-height: 34rem;
+  flex: 0 0 var(--uv-details-w); min-height: 0; max-height: 34rem;
   overflow: auto; padding: 0.75rem 0.875rem; display: flex; flex-direction: column; gap: 0.75rem;
   background: var(--bg-inset); border-left: 1px solid var(--border);
   font-size: 0.6875rem; color: var(--text2); cursor: default; user-select: text;
 }
 .ug-wrap:fullscreen .ug-inspector, .ug-wrap.ug-max .ug-inspector { max-height: none; }
 .ug-wrap.no-inspector .ug-inspector { display: none; }
-.ug-inspector h3 { margin: 0 0 0.25rem; display: flex; align-items: center; gap: 0.375rem; font-size: 0.75rem; color: var(--text); }
+.ug-inspector h3, .uv-focusbar h3 { margin: 0 0 0.25rem; display: flex; align-items: center; gap: 0.375rem; font-size: 0.75rem; color: var(--text); }
 .ug-inspector h4, .uv-focusbar h4 { margin: 0 0 0.25rem; font-size: 0.5625rem; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text3); }
 .ug-sec { display: flex; flex-direction: column; gap: 0.125rem; }
 .ug-line { display: flex; align-items: center; gap: 0.3125rem; min-width: 0; padding: 0.0625rem 0; }
@@ -3236,8 +3270,7 @@ button.uv-toggle:hover .uv-caret { color: var(--text); }
 .uv-cost.col-focus .uv-cell:not(.cf), .uv-cost.col-focus .uv-tcol:not(.cf) > .uv-th { opacity: 0.3; }
 .uv-cost.col-focus .uv-tcol:not(.cf) { box-shadow: inset 0 -2px 0 color-mix(in srgb, var(--c) 30%, #09090b); }
 
-/* Tree: the details column narrows on a mid-width workspace so the list keeps
-   the width (see .uv-tree-body). Too narrow for the chips beside the names,
+/* Tree: too narrow for the chips beside the names,
    the rows drop them (their empty track keeps the numbers beside the names);
    narrower still, the share bar goes too, before the names are cut. */
 @container uvtree (max-width: 45rem) {
