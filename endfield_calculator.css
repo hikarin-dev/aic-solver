@@ -3206,7 +3206,10 @@ button.uv-toggle:hover .uv-caret { color: var(--text); }
    desktop the scroller fills the pane, so both its scrollbars are on screen.
    The header's rules are drawn as inset shadows: a collapsed border stays
    behind with the table when the cell sticks. */
-.uv-cscroll { overflow-x: auto; }
+.uv-cscroll { overflow-x: auto; cursor: grab; }
+/* Drag scrolls the table; the numbers keep a text cursor and stay selectable. */
+.uv-cscroll :is(.uv-num, .uv-th-meta) { cursor: text; }
+.uv-cscroll.uv-dragging, .uv-cscroll.uv-dragging * { cursor: grabbing; user-select: none; }
 .uv-matrix tbody th[scope="row"], .uv-matrix thead th:first-child {
   position: sticky; left: 0; z-index: 1; background: #09090b;
 }
@@ -3228,7 +3231,7 @@ button.uv-toggle:hover .uv-caret { color: var(--text); }
 }
 .uv-matrix tbody th { text-align: left; font-weight: 500; color: var(--text); }
 .uv-matrix thead th { font-weight: 500; color: var(--text2); vertical-align: bottom; padding-top: 0.625rem; }
-.uv-matrix thead th.uv-tcol { border-bottom: 2px solid transparent; box-shadow: inset 0 -2px 0 var(--c); cursor: default; transition: box-shadow 0.12s; }
+.uv-matrix thead th.uv-tcol { border-bottom: 2px solid transparent; box-shadow: inset 0 -2px 0 var(--c); transition: box-shadow 0.12s; }
 .uv-th { display: inline-flex; flex-direction: column; align-items: flex-end; gap: 0.125rem; transition: opacity 0.12s; }
 .uv-th-name { display: inline-flex; align-items: center; gap: 0.3125rem; color: var(--text); font-weight: 600; max-width: 11rem; }
 .uv-th-name > span { overflow: hidden; text-overflow: ellipsis; }

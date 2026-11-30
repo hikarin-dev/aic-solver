@@ -1548,8 +1548,10 @@ function uvBindGraph(stage) {
     if (e.button !== 0 && e.pointerType === 'mouse') return;
     pointers.set(e.pointerId, local(e));
     if (pointers.size === 1) {
-      const p = local(e);
-      drag = { sx: p.x, sy: p.y, vx: _ug.view.x, vy: _ug.view.y, moved: false, id: e.pointerId };
+      // The pan holds the graph point under the pointer, not the view's
+      // offset, so a wheel zoom mid-drag keeps the cursor where it grabbed.
+      const p = local(e), v = _ug.view;
+      drag = { sx: p.x, sy: p.y, wx: (p.x - v.x) / v.k, wy: (p.y - v.y) / v.k, moved: false, id: e.pointerId };
     } else if (pointers.size === 2) {
       const [a, b] = [...pointers.values()];
       pinch = { d: Math.hypot(a.x - b.x, a.y - b.y), k: _ug.view.k };
@@ -1577,8 +1579,8 @@ function uvBindGraph(stage) {
       try { svg.setPointerCapture(e.pointerId); } catch {}
       stage.classList.add('ug-panning');
     }
-    _ug.view.x = drag.vx + dx;
-    _ug.view.y = drag.vy + dy;
+    _ug.view.x = p.x - drag.wx * _ug.view.k;
+    _ug.view.y = p.y - drag.wy * _ug.view.k;
     uvGraphApply(stage);
   });
   const end = e => {
@@ -2086,6 +2088,7 @@ function renderUsageCost(host, model) {
   }));
   const table = host.querySelector('.uv-matrix');
   if (!table) return;
+  uvBindDragScroll(host.querySelector('.uv-cscroll'));
   const focusCol = c => {
     host.querySelector('.uv-cost').classList.toggle('col-focus', c != null);
     host.querySelectorAll('[data-c]').forEach(el => el.classList.toggle('cf', el.dataset.c === c));
@@ -2093,6 +2096,32 @@ function renderUsageCost(host, model) {
   host.querySelectorAll('.uv-tcol').forEach(el => {
     el.addEventListener('mouseenter', () => focusCol(el.dataset.c));
     el.addEventListener('mouseleave', () => focusCol(null));
+  });
+}
+
+// Mouse drag scrolls the Cost table, except from a number, which stays
+// selectable for copying. Touch already scrolls it natively.
+const UV_SELECTABLE = '.uv-num, .uv-th-meta';
+function uvBindDragScroll(box) {
+  box.addEventListener('mousedown', e => {
+    if (e.button !== 0 || e.target.closest(UV_SELECTABLE)) return;
+    e.preventDefault();   // no text selection while dragging
+    const sx = e.clientX, sy = e.clientY, sl = box.scrollLeft, st = box.scrollTop;
+    let moved = false;
+    const move = ev => {
+      const dx = ev.clientX - sx, dy = ev.clientY - sy;
+      if (!moved && Math.hypot(dx, dy) < 3) return;
+      if (!moved) { moved = true; box.classList.add('uv-dragging'); }
+      box.scrollLeft = sl - dx;
+      box.scrollTop = st - dy;
+    };
+    const up = () => {
+      window.removeEventListener('mousemove', move);
+      window.removeEventListener('mouseup', up);
+      box.classList.remove('uv-dragging');
+    };
+    window.addEventListener('mousemove', move);
+    window.addEventListener('mouseup', up);
   });
 }
 
