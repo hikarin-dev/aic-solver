@@ -39,12 +39,13 @@ function _fpProductsByType() {
    item runs in which physical area is picked here, by a small MILP over the
    plan's fixed rates, so production never changes. Cleanest first:
      1. full areas: one item at the area's full rate (rollsPerArea rolls a
-        minute, times the duty under PWM);
+        minute; under PWM too, where the duty only scales the fuel);
      2. one partial area per item and tier for what is left;
-     3. on 100 % arrays only, the leftovers of several items may share an
-        area (nothing comes back unconverted to sort out);
-     4. last resort, an area time-shared between array types: the LP allows
-        it, a build cannot, so it is drawn and counted as such.
+     3. items of one type sharing an area: with one item per area on, only
+        the leftovers on 100 % arrays (nothing comes back unconverted to sort
+        out); with it off, any items of the type;
+     4. last resort, an area time-shared between array types. The solver
+        rules it out (whole areas per type), so it marks a bug if it shows.
    Each copy of a layout then takes an even share of the full areas, and the
    remainders fill the last copies, so most copies come out identical. */
 const FP_KIND_COST = { partial: 100, mixedFull: 101, mixed: 400, shared: 1000 };
@@ -55,27 +56,26 @@ function _fpProductKey(products) {
   return Object.entries(products).map(([id, l]) => id + ':' + l.map(p => p.rid + '=' + p.rate.toFixed(4)).join(',')).join('|');
 }
 
-// One item per area off: products of one array type share its areas, the
-// LP's split rounded to whole areas.
+// One item per area off: items of one array type may share any of its
+// areas. The rounded LP split is only a fallback if the MILP has no answer.
 async function _fpAssignFor(plan, products) {
   const pure = forgePureOn();
   const key = (pure ? 'pure|' : 'shared|') + _fpProductKey(products);
   if (_fpAssign?.plan === plan && _fpAssign.key === key) return _fpAssign;
   let byEntry = null;
-  if (pure) {
-    try { byEntry = await _fpSolveAssignment(plan, products); } catch (e) { byEntry = null; }
-  }
+  try { byEntry = await _fpSolveAssignment(plan, products, { mixAll: !pure }); } catch (e) { byEntry = null; }
   _fpAssign = { plan, key, byEntry: byEntry || plan.layouts.map(entry => _fpRoundedGroups(entry, products)) };
   return _fpAssign;
 }
 
-async function _fpSolveAssignment(plan, products) {
+async function _fpSolveAssignment(plan, products, { mixAll = false } = {}) {
   const arrays = window.RECIPES_DB.forgeArrays.types;
   const items = Object.entries(products).flatMap(([typeId, list]) => list.map(p => ({ ...p, typeId })));
   const classes = [];
+  // Every area counts at its full rate, as in the solver: under PWM the duty
+  // scales the fuel, not an area's rolls.
   plan.layouts.forEach((entry, li) => {
-    const duty = plan.wholeFuel ? 1 : Math.min(1, entry.duty);
-    entry.tiers.forEach(t => classes.push({ li, proj: t.proj, perCopy: t.count, n: t.count * entry.copies, duty }));
+    entry.tiers.forEach(t => classes.push({ li, proj: t.proj, perCopy: t.count, n: t.count * entry.copies, duty: 1 }));
   });
   const cap = (it, c) => forgeAreaRate(arrays[it.typeId], c.proj, plan.rolls) * c.duty;
   const constraints = {}, variables = {}, generals = [];
@@ -112,7 +112,7 @@ async function _fpSolveAssignment(plan, products) {
       const row = `mix_${ci}_${typeId}`;
       if (!constraints[row]) return;
       const sure = forgeAreaRate(arrays[typeId], c.proj, 1) >= 1 - 1e-9;
-      variables[`mx_${ci}_${typeId}`] = { [row]: -1, [`area_${ci}`]: 1, cost: sure ? FP_KIND_COST.mixedFull : FP_KIND_COST.mixed };
+      variables[`mx_${ci}_${typeId}`] = { [row]: -1, [`area_${ci}`]: 1, cost: sure || mixAll ? FP_KIND_COST.mixedFull : FP_KIND_COST.mixed };
       generals.push(`mx_${ci}_${typeId}`);
     });
     if (constraints[`shr_${ci}`]) {
@@ -147,7 +147,7 @@ async function _fpSolveAssignment(plan, products) {
       if (!(time > 1e-6)) return;
       const sure = forgeAreaRate(arrays[typeId], c.proj, 1) >= 1 - 1e-9;
       for (let j = 0; j < count; j++) {
-        rest.push({ kind: sure ? 'mixed' : 'mixedPartial', typeId, fill: time / count,
+        rest.push({ kind: sure && !mixAll ? 'mixed' : 'mixedPartial', typeId, fill: time / count,
           parts: inside.map(({ it, i }) => part(it, cap(it, c) * val(`m_${i}_${ci}`) / count)) });
       }
     });
@@ -264,7 +264,9 @@ function _fpAreaTip(entry, a) {
   const info = window.RECIPES_DB.forgeArrays.types[slot.typeId];
   const tier = info ? a.proj / (info.projectionsPerTier || 1) : a.proj;
   const chance = info ? forgeAreaRate(info, a.proj, 1) : 1;
-  const how = slot.kind === 'partial' ? `${Math.round(slot.fill * 100)}% fed` : FP_SLOT_NOTE[slot.kind];
+  const fed = `${Math.round(slot.fill * 100)}% fed`;
+  const how = slot.kind === 'partial' ? fed
+    : [FP_SLOT_NOTE[slot.kind], slot.kind !== 'rounded' && slot.fill < 0.995 ? fed : ''].filter(Boolean).join(', ');
   return {
     kind: 'forgeArea', fid,
     title: [info ? `${FP_CODE_NAME[info.code] || info.code} T${tier}` : 'Shared area', `${Math.round(chance * 100)}%`, projText, how].filter(Boolean).join(' · '),
@@ -300,7 +302,8 @@ function _fpDiagram(entry, areas) {
       ? forgeAreaRate(info, a.proj, window.RECIPES_DB.forgeArrays.rollsPerArea)
       : a.slot.parts.reduce((sum, p) => sum + p.out, 0);
     const label = info ? `${code}${tier}` : `${a.proj}×`;
-    const loose = a.slot && a.slot.kind !== 'full' && a.slot.kind !== 'rounded';
+    // Dashed: fed below its full rate (or, never expected, split between types).
+    const loose = a.slot && a.slot.kind !== 'rounded' && (a.slot.fill < 0.995 || a.slot.kind === 'shared');
     const tip = _fpAreaTip(entry, a);
     _fpTips.push(tip);
     s += `<g class="fp-area-g" tabindex="0" data-fp-tip="${_fpTips.length - 1}" aria-label="${_esc(tip.title)}"><rect x="${tx}" y="${ty}" width="${S}" height="${S}" rx="0.35" class="fp-area ${info ? 'fp-' + code : 'fp-idle'}${loose ? ' fp-loose' : ''}"/>
@@ -436,11 +439,13 @@ async function renderForgePlan() {
   root.innerHTML = `${head}${types}
     <div class="fp-legend">
       <span><i class="fp-L"></i>L-Array</span><span><i class="fp-T"></i>T-Array</span><span><i class="fp-E"></i>E-Array</span>
-      <span><i class="fp-idle"></i>Unused area</span>${kinds.rounded ? '' : '<span><i class="fp-loose-key"></i>Remainder area</span>'}<span><i class="fp-forge-key"></i>Forge (B Bipolar, F single)</span>
+      <span><i class="fp-idle"></i>Unused area</span>${kinds.rounded ? '' : '<span><i class="fp-loose-key"></i>Partly fed area</span>'}<span><i class="fp-forge-key"></i>Forge (B Bipolar, F single)</span>
     </div>
     <div class="fp-cards">${cards}</div>
     <p class="fp-note">${kinds.rounded
       ? 'Each diagram is one copy. An area\'s label is its array and tier with its full-duty rate per minute. The solver may split a tier\'s areas between arrays in any proportion; the diagram rounds that to whole areas.'
-      : `Each diagram is one copy, or the copies that match it. An area's label is its array and tier with what it makes per minute. Areas run one item at full rate${plan.wholeFuel ? '' : ' for the duty'} wherever they can; what is left takes one partial area per item, and only 100% arrays mix items.${kinds.shared ? ' A shared area splits its time between array types, which the solver allows but a build cannot; it marks where the plan needs one more area.' : ''}`}
+      : `Each diagram is one copy, or the copies that match it. An area's label is its array and tier with what it makes per minute; it runs one array type and is fed at most ${plan.rolls}/min. ${forgePureOn()
+        ? 'Areas run one item at full feed wherever they can; what is left takes one partial area per item, and only 100% arrays mix items.'
+        : 'Items of one array type may share an area.'}${plan.wholeFuel ? '' : ' Under PWM the duty sets the Xiragen the forges burn, not an area\'s rate, so areas past what the plan needs stand idle.'}${kinds.shared ? ' A shared area splits its time between array types, which a build cannot do: please report this plan.' : ''}`}
       Region space is the bounding box of each layout, so it never packs two full diagonals into one region.</p>`;
 }

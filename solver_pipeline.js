@@ -890,8 +890,50 @@ function _addForgeLayoutBlock(constraints, variables, generals, recipeList, { pi
     });
     desc.layouts.push({ k, lay, fid, n, u, tiers, fuel });
   });
-  if (!pinAll && forgePureOn()) _addForgePurity(desc, constraints, variables, generals, recipeList, arrays, rolls);
+  if (!pinAll) {
+    if (forgePureOn()) _addForgePurity(desc, constraints, variables, generals, recipeList, arrays, rolls);
+    else _addForgeTypeAreas(desc, constraints, variables, generals);
+  }
   return desc;
+}
+
+// Areas of each projection count across the layouts, and the conversion
+// variables of each array type on them. Areas pool by projection count:
+// an area's rate depends only on its stack, not on the layout it is in.
+function _forgeProjPools(desc) {
+  const projs = new Map();   // t → { areas: [[nVar, count]], c: { typeId: [{ name, rate }] } }
+  desc.layouts.forEach(L => L.tiers.forEach(t => {
+    if (!projs.has(t.proj)) projs.set(t.proj, { areas: [], c: {} });
+    const P = projs.get(t.proj);
+    P.areas.push([L.n, t.count]);
+    Object.entries(t.cVars).forEach(([id, c]) => (P.c[id] ||= []).push(c));
+  }));
+  return projs;
+}
+
+/* Whole areas per array type (one item per area off). The block above caps
+   each tier's area TIME, which the LP may split between types (1.2 areas of
+   E and 0.8 of L on two areas): unbuildable, and drawn as one area carrying
+   more than its 150 rolls a minute. Here each type on each projection count
+   gets whole areas, fed at most their full rate; items of one type may still
+   share them. Under PWM an area still counts at its full rate: the duty only
+   scales the fuel, Xiragen paid for the capacity actually used.
+
+     Σ_k c_k,t,a / rate(a,t) ≤ A_t,a ∈ ℤ≥0
+     Σ_a A_t,a ≤ Σ_k count_k,t · n_k                                   */
+function _addForgeTypeAreas(desc, constraints, variables, generals) {
+  _forgeProjPools(desc).forEach((P, proj) => {
+    const areaRow = `fz_tn_${proj}`;
+    constraints[areaRow] = { max: 0 };
+    P.areas.forEach(([n, count]) => { variables[n][areaRow] = (variables[n][areaRow] || 0) - count; });
+    Object.entries(P.c).forEach(([id, cs]) => {
+      const capRow = `fz_tc_${proj}_${id}`, A = `fz_ta_${proj}_${id}`;
+      constraints[capRow] = { max: 0 };
+      cs.forEach(c => { variables[c.name][capRow] = 1 / c.rate; });
+      variables[A] = { [capRow]: -1, [areaRow]: 1 };
+      generals.push(A);
+    });
+  });
 }
 
 /* One item per area. The block above lets a tier's area time split freely
@@ -911,14 +953,7 @@ function _addForgeLayoutBlock(constraints, variables, generals, recipeList, { pi
    so areas pool by projection count across layouts: the integers stay per
    recipe and tier, not per layout. */
 function _addForgePurity(desc, constraints, variables, generals, recipeList, arrays, rolls) {
-  const projs = new Map();   // t → { areas: [[n, count]], c: { typeId: [cVar] } }
-  desc.layouts.forEach(L => L.tiers.forEach(t => {
-    if (!projs.has(t.proj)) projs.set(t.proj, { areas: [], c: {} });
-    const P = projs.get(t.proj);
-    P.areas.push([L.n, t.count]);
-    Object.entries(t.cVars).forEach(([id, c]) => (P.c[id] ||= []).push(c.name));
-  }));
-  projs.forEach((P, proj) => {
+  _forgeProjPools(desc).forEach((P, proj) => {
     const area = `fz_pa_${proj}`;
     constraints[area] = { max: 0 };
     P.areas.forEach(([n, count]) => { variables[n][area] = (variables[n][area] || 0) - count; });
@@ -927,7 +962,7 @@ function _addForgePurity(desc, constraints, variables, generals, recipeList, arr
       if (!(rate > 0) || !P.c[id]) return;
       const link = `fz_pt_${proj}_${id}`;
       constraints[link] = { equal: 0 };
-      P.c[id].forEach(c => { variables[c][link] = -1; });
+      P.c[id].forEach(c => { variables[c.name][link] = -1; });
       let mixRow = null;
       if (rate >= rolls - 1e-9) {
         mixRow = `fz_pmm_${proj}_${id}`;
@@ -1176,21 +1211,21 @@ async function solveForgeAware(model, solveFn = solveLPAsync, { reuse = null } =
   if (reuse?.size) {
     // A drag frame is a preview: one-item-per-area stays relaxed until the
     // settled solve.
-    const kept = await solveFn(_fixForgeCopies(model, others.filter(g => !g.startsWith('fz_p')), ks, reuse));
+    const kept = await solveFn(_fixForgeCopies(model, others.filter(g => !_forgeAreaInt(g)), ks, reuse));
     const saturated = ks.some(k => (reuse.get(k) || 0) > 0
       && (Number(kept?.[`fz_u_${k}`]) || 0) >= (reuse.get(k) || 0) - 1e-6);
     if (kept?.feasible && !saturated) return kept;
   }
-  // One-item-per-area integers (fz_p*) relax with the copies; the pick and
-  // the fixed re-solve bring them back.
-  const relaxed = await solveFn({ ...model, generals: others.filter(g => !g.startsWith('fz_p')) });
+  // Whole-area integers (fz_p*, fz_ta_*) relax with the copies; the round-up
+  // check, the pick and the fixed re-solve bring them back.
+  const relaxed = await solveFn({ ...model, generals: others.filter(g => !_forgeAreaInt(g)) });
   if (!relaxed?.feasible) return relaxed;
   const duty = k => Number(relaxed[`fz_u_${k}`]) || 0;
   const ceil = new Map(ks.map(k => [k, Math.ceil(duty(k) - 1e-6)]));
   // With whole fuel the copies carry the fuel, so rounding them up is not
   // free and step 2 does not apply: go straight to picking whole copies.
   const fuelOnCopies = ks.some(k => Object.keys(model.variables[`fz_n_${k}`] || {}).some(row => row.startsWith('bal_')));
-  if (!fuelOnCopies && _forgeCopiesFit(model, ceil)) {
+  if (!fuelOnCopies && _forgeCopiesFit(model, ceil) && _forgeTypeAreasFit(model, relaxed, ceil)) {
     // A sliver of duty (LP degeneracy) would round up to a whole idle copy:
     // re-solve with those layouts left out, keeping the result only if it is
     // still feasible.
@@ -1219,10 +1254,44 @@ async function solveForgeAware(model, solveFn = solveLPAsync, { reuse = null } =
    do not fit. */
 async function _solveForgePure(model, solveFn) {
   const generals = model.generals || [];
-  if (!generals.some(g => g.startsWith('fz_p'))) return solveFn(model);
-  const loose = await solveFn({ ...model, generals: generals.filter(g => !g.startsWith('fz_p')) });
-  if (loose?.feasible && await _forgePureFits(model, loose, solveFn)) return loose;
+  if (!generals.some(_forgeAreaInt)) return solveFn(model);
+  const loose = await solveFn({ ...model, generals: generals.filter(g => !_forgeAreaInt(g)) });
+  if (loose?.feasible && _forgeTypeAreasFit(model, loose) && await _forgePureFits(model, loose, solveFn)) return loose;
   return solveFn(model);
+}
+
+// Integers that put whole areas under the forge conversions: one item per
+// area (fz_p*) or whole areas per array type (fz_ta_*).
+function _forgeAreaInt(g) {
+  return g.startsWith('fz_p') || g.startsWith('fz_ta_');
+}
+
+// Whole areas per array type (fz_tc_/fz_tn_ rows): with `result`'s
+// conversions, and its copies or `copies`, does each type fit on whole areas
+// of each projection count? Rounding each type's area time up is exact here
+// (types do not interact except through the count), so no solve is needed.
+// Records the area counts on `result`.
+function _forgeTypeAreasFit(model, result, copies = null) {
+  const val = name => Number(result[name]) || 0;
+  const avail = {}, time = {};
+  Object.entries(model.variables).forEach(([name, coefs]) => {
+    Object.entries(coefs).forEach(([row, coef]) => {
+      if (row.startsWith('fz_tn_') && name.startsWith('fz_n_')) {
+        const n = copies ? (copies.get(+name.slice(5)) || 0) : Math.round(val(name));
+        avail[row] = (avail[row] || 0) - coef * n;
+      } else if (row.startsWith('fz_tc_') && !name.startsWith('fz_ta_')) {
+        time[row] = (time[row] || 0) + coef * val(name);
+      }
+    });
+  });
+  const used = {};
+  Object.entries(time).forEach(([capRow, t]) => {
+    const areas = Math.max(0, Math.ceil(t - 1e-6));
+    const areaRow = `fz_tn_${capRow.split('_')[2]}`;   // fz_tc_<proj>_<type>
+    used[areaRow] = (used[areaRow] || 0) + areas;
+    result[`fz_ta_${capRow.slice(6)}`] = areas;
+  });
+  return Object.entries(used).every(([row, a]) => a <= (avail[row] || 0) + 1e-9);
 }
 
 // Do `result`'s forge recipe rates fit whole areas on its copies? The
@@ -1238,6 +1307,7 @@ async function _forgePureFits(model, result, solveFn) {
       else if (row.startsWith('fz_po_') && !name.startsWith('fz_')) need[row] = (need[row] || 0) + coef * val(name);
     });
   });
+  if (!Object.keys(need).length) return true;   // no one-item-per-area block
   Object.entries(cap).forEach(([row, n]) => { constraints[row] = { max: n }; });
   Object.entries(need).forEach(([row, q]) => {
     const tol = Math.max(1e-4, Math.abs(q) * 1e-6);
@@ -1334,7 +1404,8 @@ async function _pickForgeCopies(model, relaxed, ks, solveFn = solveLPAsync) {
   const generals = [];
   const keepRow = row => row.startsWith('fz_link_') || row.startsWith('fz_t_')
     || row === 'fz_region' || (row.startsWith('fac_') && model.constraints[row])
-    || (row.startsWith('fz_p') && !row.startsWith('fz_po_'));
+    || (row.startsWith('fz_p') && !row.startsWith('fz_po_'))
+    || row.startsWith('fz_tc_') || row.startsWith('fz_tn_');
   const needRow = row => row.startsWith('fz_cap_') || row.startsWith('fz_po_');
   // Conversions each array type, and each forge recipe, delivered in the
   // relaxed solve.
@@ -1356,7 +1427,7 @@ async function _pickForgeCopies(model, relaxed, ks, solveFn = solveLPAsync) {
     return v;
   };
   Object.entries(model.variables).forEach(([name, coefs]) => {
-    if (name.startsWith('fz_p')) {
+    if (_forgeAreaInt(name)) {   // whole-area block (fz_p*, fz_ta_*)
       variables[name] = take(coefs, false);
       if ((model.generals || []).includes(name)) generals.push(name);
       return;

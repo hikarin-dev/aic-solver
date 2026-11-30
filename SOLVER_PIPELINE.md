@@ -356,6 +356,16 @@ writes the averages into the assets:
   whole forges. The ceil-of-duty shortcut is skipped (fuel already sits on the
   integers) and the canonical solve pins the copies with `equal`, not `max`.
 
+  Whatever the settings, each array type gets whole areas: `fz_t_` rows only
+  cap a tier's area *time*, which the LP would otherwise split between types
+  (1.2 areas of E and 0.8 of L on two areas), drawn as an area fed past its
+  150/min. With one item per area off, `_addForgeTypeAreas` adds per
+  projection count t and type a an integer `A_t,a ≥ Σ_k c_k,t,a / rate`, with
+  `Σ_a A_t,a ≤ Σ_k count_k,t · n_k`; items of one type may share its areas.
+  Under PWM an area still counts at its full rate and the duty only scales
+  fuel. The round-up shortcut checks these by rounding each type's time up
+  (`_forgeTypeAreasFit`, exact: types only meet in the count).
+
   *One item per area* (on by default; URL `fa=0` turns it off) is a solver
   constraint, Whole Xiragen only (under PWM an area's rate scales with the
   duty, which is not linear against whole areas). `_addForgePurity` gives
