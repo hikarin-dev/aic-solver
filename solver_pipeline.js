@@ -798,11 +798,11 @@ function forgeWholeFuelOn() {
   return typeof forgeWholeFuel !== 'undefined' && !!forgeWholeFuel;
 }
 
-// One item per area, as a solver constraint. Whole fuel only: under PWM an
-// area's rate scales with the duty, and whole areas times a free duty is not
-// linear.
+// One item per area, as a solver constraint. Works under PWM too: an area
+// counts at its full rate there and the duty only scales the fuel (see
+// _addForgeTypeAreas), so whole areas stay linear.
 function forgePureOn() {
-  return forgeWholeFuelOn() && typeof forgePureAreas !== 'undefined' && !!forgePureAreas;
+  return typeof forgePureAreas !== 'undefined' && !!forgePureAreas;
 }
 
 function forgeLayoutModeOn() {
@@ -949,9 +949,10 @@ function _addForgeTypeAreas(desc, constraints, variables, generals) {
      type a on t     = Σ_k c_k,t,a          (ties the layouts' split to it)
      areas on t      Σ (f + s) + Σ_a mixed_t,a ≤ Σ_k count_k,t · n_k
 
-   With whole fuel an area's rate does not depend on which layout it is in,
-   so areas pool by projection count across layouts: the integers stay per
-   recipe and tier, not per layout. */
+   An area's rate does not depend on which layout it is in (under PWM too:
+   areas count at their full rate and the duty only scales fuel), so areas
+   pool by projection count across layouts: the integers stay per recipe and
+   tier, not per layout. */
 function _addForgePurity(desc, constraints, variables, generals, recipeList, arrays, rolls) {
   _forgeProjPools(desc).forEach((P, proj) => {
     const area = `fz_pa_${proj}`;

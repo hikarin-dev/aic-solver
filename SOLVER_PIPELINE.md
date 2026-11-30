@@ -367,8 +367,8 @@ writes the averages into the assets:
   (`_forgeTypeAreasFit`, exact: types only meet in the count).
 
   *One item per area* (on by default; URL `fa=0` turns it off) is a solver
-  constraint, Whole Xiragen only (under PWM an area's rate scales with the
-  duty, which is not linear against whole areas). `_addForgePurity` gives
+  constraint, with Whole Xiragen or PWM alike (PWM counts areas at their full
+  rate and scales only the fuel, so whole areas stay linear). `_addForgePurity` gives
   each forge recipe, per projection count t, whole full areas `f`, one
   remainder area `s` fed `y ≤ s`, and on 100 % arrays a share `m` of a mixed
   area; areas pool by t across layouts (`Σ f + s + mixed ≤ Σ_k count_k,t ·

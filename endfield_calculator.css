@@ -1406,8 +1406,6 @@ header.top-nav > .region-toggle + .top-actions { margin-left: 0; }
 /* Layout mode sets forge efficiency itself; the slider row dims. */
 .forge-eff-row.is-off .forge-eff-range,
 .forge-eff-row.is-off .forge-eff-num { opacity: 0.4; cursor: not-allowed; }
-.forge-pure.is-off { opacity: 0.4; }
-.forge-pure.is-off .tog-wrap { cursor: not-allowed; }
 
 /* Plan forge layouts: switch, then (when on) regions and the plan button. */
 .forge-layout-row { flex-wrap: wrap; row-gap: 0.375rem; }

@@ -327,7 +327,7 @@ function clampForgeEff(v) {
 function syncForgeEfficiency() {
   const layout = forgeLayoutMode && forgeLayoutsAvailable();
   const key = layout
-    ? `layout:${forgeRegions}:${forgeWholeFuel ? 'whole' : 'pwm'}:${forgeWholeFuel && forgePureAreas ? 'pure' : 'shared'}`
+    ? `layout:${forgeRegions}:${forgeWholeFuel ? 'whole' : 'pwm'}:${forgePureAreas ? 'pure' : 'shared'}`
     : forgeEfficiency;
   if (_appliedForgeEff === key) return false;
   const multi = forgeEfficiency > FORGE_EFF.singleMax;
@@ -2181,14 +2181,9 @@ function renderForgeLayoutControls() {
     const whole = document.getElementById(id);
     if (whole) whole.checked = forgeWholeFuel;
   });
-  // One item per area counts whole areas at full feed. Under PWM every area
-  // slows with its forge's duty, so it needs Whole Xiragen.
   ['forge-pure-toggle', 'fp-pure-toggle'].forEach(id => {
     const pure = document.getElementById(id);
-    if (!pure) return;
-    pure.checked = forgePureAreas && forgeWholeFuel;
-    pure.disabled = !forgeWholeFuel;
-    pure.closest('.forge-pure')?.classList.toggle('is-off', !forgeWholeFuel);
+    if (pure) pure.checked = forgePureAreas;
   });
   // The Forge plan button beside the result tabs, while layout mode is on.
   const tabBtn = document.getElementById('uv-forge-tab');
