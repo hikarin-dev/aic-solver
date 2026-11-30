@@ -287,7 +287,7 @@ forgeRecipes.forEach(r => {
 // solved layouts instead of one efficiency number. See _addForgeLayoutBlock
 // in solver_pipeline.js. forgeRegions is how many 65 × 65 forge regions the
 // layouts may use.
-let forgeLayoutMode = false;
+let forgeLayoutMode = true;   // new visitors start in layout mode (initialization.json carries fm=1 too)
 let forgeRegions = 1;
 // Whole Xiragen: each built forge burns its full 6/min even when part-idle,
 // instead of fuel being pulse-width modulated down to the duty it runs.
