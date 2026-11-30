@@ -1204,9 +1204,11 @@ function _fixForgeCopies(model, others, ks, copies) {
   return fixed;
 }
 
-async function solveForgeAware(model, solveFn = solveLPAsync, { reuse = null } = {}) {
+// `exact: false` (the canonical pass): when the quick whole-area paths miss,
+// give up rather than run the exact MILP — the caller keeps its result.
+async function solveForgeAware(model, solveFn = solveLPAsync, { reuse = null, exact = true } = {}) {
   const layoutInts = (model.generals || []).filter(g => g.startsWith('fz_n_'));
-  if (!layoutInts.length) return _solveForgePure(model, solveFn);
+  if (!layoutInts.length) return _solveForgePure(model, solveFn, exact);
   const others = model.generals.filter(g => !g.startsWith('fz_n_'));
   const ks = layoutInts.map(g => +g.slice(5));
   if (reuse?.size) {
@@ -1226,7 +1228,12 @@ async function solveForgeAware(model, solveFn = solveLPAsync, { reuse = null } =
   // With whole fuel the copies carry the fuel, so rounding them up is not
   // free and step 2 does not apply: go straight to picking whole copies.
   const fuelOnCopies = ks.some(k => Object.keys(model.variables[`fz_n_${k}`] || {}).some(row => row.startsWith('bal_')));
-  if (!fuelOnCopies && _forgeCopiesFit(model, ceil) && _forgeTypeAreasFit(model, relaxed, ceil)) {
+  // Under PWM rounding up is free in fuel but builds forges that stand idle
+  // (1.32 copies of a 12-forge layout become 24 forges, 8 of them idle). Take
+  // the round-up only when it idles less than one forge; otherwise the pick
+  // weighs the idle forges (FORGE_IDLE_WEIGHT) against fuel.
+  const idleForges = ks.reduce((s, k) => s + (model.variables[`fz_n_${k}`]?.facc || 0) * (ceil.get(k) - duty(k)), 0);
+  if (!fuelOnCopies && idleForges < 1 && _forgeCopiesFit(model, ceil) && _forgeTypeAreasFit(model, relaxed, ceil)) {
     // A sliver of duty (LP degeneracy) would round up to a whole idle copy:
     // re-solve with those layouts left out, keeping the result only if it is
     // still feasible.
@@ -1253,12 +1260,66 @@ async function solveForgeAware(model, solveFn = solveLPAsync, { reuse = null } =
    hundreds more to find whole areas for it. So solve relaxed, check the
    rates on whole areas in a small model, and solve exactly only when they
    do not fit. */
-async function _solveForgePure(model, solveFn) {
+async function _solveForgePure(model, solveFn, exact = true) {
   const generals = model.generals || [];
   if (!generals.some(_forgeAreaInt)) return solveFn(model);
-  const loose = await solveFn({ ...model, generals: generals.filter(g => !_forgeAreaInt(g)) });
-  if (loose?.feasible && _forgeTypeAreasFit(model, loose) && await _forgePureFits(model, loose, solveFn)) return loose;
-  return solveFn(model);
+  const others = generals.filter(g => !_forgeAreaInt(g));
+  const loose = await solveFn({ ...model, generals: others });
+  if (!loose?.feasible) return exact ? solveFn(model) : { feasible: false };
+  const typesFit = _forgeTypeAreasFit(model, loose);
+  if (typesFit && await _forgePureFits(model, loose, solveFn)) return loose;
+  // Whole areas per type (no one-item-per-area block) missed only because
+  // the relaxed split rounds up past a tier's areas. Round within each tier
+  // by largest remainder instead (it always fits: the split's area time is
+  // within the tier) and re-solve once with those areas as caps — one LP
+  // where the exact solve takes 0.4–0.8 s on PWM plans.
+  if (!typesFit && !generals.some(g => g.startsWith('fz_p'))) {
+    const caps = _forgeTypeAreasRound(model, loose);
+    if (caps) {
+      const fixed = { ...model, generals: others, constraints: { ...model.constraints }, variables: { ...model.variables } };
+      caps.forEach((a, name) => {
+        const row = `fz_tafix_${name.slice(6)}`;
+        fixed.constraints[row] = { max: a };
+        fixed.variables[name] = { ...model.variables[name], [row]: 1 };
+      });
+      const capped = await solveFn(fixed);
+      if (capped?.feasible) {
+        caps.forEach((a, name) => { capped[name] = a; });
+        return capped;
+      }
+    }
+  }
+  return exact ? solveFn(model) : { feasible: false };
+}
+
+// Whole areas per type from a relaxed solve's split: in each tier (fz_tn_
+// row) give each type its area time rounded down, then hand the tier's spare
+// areas to the largest remainders. Returns Map fz_ta_* → areas, or null.
+function _forgeTypeAreasRound(model, result) {
+  const val = name => Number(result[name]) || 0;
+  const avail = {}, time = {};
+  Object.entries(model.variables).forEach(([name, coefs]) => {
+    Object.entries(coefs).forEach(([row, coef]) => {
+      if (row.startsWith('fz_tn_') && name.startsWith('fz_n_')) avail[row] = (avail[row] || 0) - coef * Math.round(val(name));
+      else if (row.startsWith('fz_tc_') && !name.startsWith('fz_ta_')) time[row] = (time[row] || 0) + coef * val(name);
+    });
+  });
+  const byTier = {};
+  Object.entries(time).forEach(([capRow, t]) => {
+    const tier = `fz_tn_${capRow.split('_')[2]}`;
+    (byTier[tier] ||= []).push({ name: `fz_ta_${capRow.slice(6)}`, t: Math.max(0, t) });
+  });
+  const caps = new Map();
+  for (const [tier, list] of Object.entries(byTier)) {
+    let left = Math.floor((avail[tier] || 0) + 1e-9);
+    list.forEach(e => { e.a = Math.floor(e.t + 1e-6); left -= e.a; });
+    if (left < 0) return null;
+    list.slice().sort((x, y) => (y.t - y.a) - (x.t - x.a)).forEach(e => {
+      if (left > 0 && e.t - e.a > 1e-6) { e.a++; left--; }
+    });
+    list.forEach(e => caps.set(e.name, e.a));
+  }
+  return caps;
 }
 
 // Integers that put whole areas under the forge conversions: one item per
@@ -1436,13 +1497,28 @@ async function _pickForgeCopies(model, relaxed, ks, solveFn = solveLPAsync) {
     const m = name.match(/^fz_(n|u|c)_(\d+)/);
     if (!m || !ks.includes(+m[2])) return;
     const v = take(coefs, m[1] !== 'c');
-    if (m[1] === 'n') { v.fuel = (v.fuel || 0) + 1e-3 * (coefs.facc || 0); generals.push(name); }
+    if (m[1] === 'n') {
+      v.fuel = (v.fuel || 0) + 1e-3 * (coefs.facc || 0);
+      // PWM: the copy's fuel sits on its duty, so a built forge is free in
+      // fuel. Charge each copy a share of its full fuel so idle capacity has
+      // a price and a remainder goes to a smaller layout when that is close.
+      if (!Object.keys(coefs).some(row => row.startsWith('bal_'))) {
+        const full = Object.entries(model.variables[`fz_u_${m[2]}`] || {})
+          .reduce((s, [row, coef]) => s + (row.startsWith('bal_') && coef < 0 ? -coef : 0), 0);
+        v.fuel += FORGE_IDLE_WEIGHT * full;
+      }
+      generals.push(name);
+    }
     variables[name] = v;
   });
   _addForgeRemainderCuts(constraints, variables, generals);
   // The Metastorage scan re-runs the main solve, usually with the same forge
   // needs: reuse a pick made for an identical model.
-  const pickModel = { optimize: 'fuel', opType: 'min', constraints, variables, generals };
+  // A time cap: the pick is a heuristic step (the fixed re-solve maximises
+  // production on whatever copies it gets), and under PWM with the idle
+  // weight HiGHS finds a pick within ~0.5 % of optimal in 0.15 s but takes
+  // ~3 s to prove it. Whole-fuel picks finish well inside the cap.
+  const pickModel = { optimize: 'fuel', opType: 'min', constraints, variables, generals, options: { time_limit: 0.4 } };
   const key = JSON.stringify(pickModel);
   if (_forgePickMemo.has(key)) return new Map(_forgePickMemo.get(key));
   const r = await solveFn(pickModel);
@@ -1453,6 +1529,9 @@ async function _pickForgeCopies(model, relaxed, ks, solveFn = solveLPAsync) {
   return pick;
 }
 const _forgePickMemo = new Map();
+// Under PWM, the share of a copy's full fuel the copy pick charges for
+// building it, on top of the fuel its duty burns: an idle forge's price.
+let FORGE_IDLE_WEIGHT = 0.25;
 
 // solveMaxForItem: public entry point for per-item max rate.
 // Checks _maxCache first; falls back to solveItemMax (or a simple facility-
@@ -4017,6 +4096,7 @@ async function runSolver(inPlace = false, pinAll = false) {
     // which target carried the pin → identical mix → identical bins.
     Object.keys(canon).forEach(k => { if (k.startsWith('ub_net_')) delete canon[k]; });
     // Pin every production target's net output at its solved value.
+    const pinnedRows = [];
     graph.itemNodes.forEach((info, iid) => {
       if (info.isRawMaterial || !productionSet.has(iid)) return;
       const cName = `bal_${iid}`;
@@ -4027,6 +4107,7 @@ async function runSolver(inPlace = false, pinAll = false) {
         if (c) net += c * (result[name] || 0);
       });
       canon[cName] = { equal: net > 1e-9 ? net : 0 };
+      pinnedRows.push(cName);
     });
     // Canonical objective: minimise the SAME facility + surplus penalties the
     // weighted solve uses (machine + power·kW per facility, surplus penalty per
@@ -4057,8 +4138,27 @@ async function runSolver(inPlace = false, pinAll = false) {
           canon[row] = forgeWholeFuelOn() ? { equal: built } : { max: built };
           canonVars[L.n] = { ...variables[L.n], [row]: 1 };
         });
+        // The main solve is a MILP (copies fixed, whole areas), and HiGHS
+        // accepts it within a tolerance that scales with the rows: on forge
+        // plans its balance rows miss by ~3e-4. Pinned exactly at those
+        // outputs, this solve then has no feasible point and the mix stays
+        // unpinned. Pin within ±1e-4 instead: invisible at three decimals.
+        const PIN_TOL = 1e-4;
+        const pinned = new Set(pinnedRows);
+        pinnedRows.forEach(row => {
+          const at = canon[row].equal;
+          canon[row] = { min: at - PIN_TOL };
+          canon[`${row}__hi`] = { max: at + PIN_TOL };
+        });
+        Object.entries(canonVars).forEach(([name, coefs]) => {
+          let hi = null;
+          Object.entries(coefs).forEach(([row, c]) => { if (pinned.has(row)) (hi ||= { ...coefs })[`${row}__hi`] = c; });
+          if (hi) canonVars[name] = hi;
+        });
       }
-      const r2 = await solveForgeAware({ optimize: 'canonobj', opType: 'min', constraints: canon, variables: canonVars, generals: canonGenerals });
+      // No exact MILP here: when the quick whole-area paths miss, the
+      // weighted result stands (determinism only, not worth a second).
+      const r2 = await solveForgeAware({ optimize: 'canonobj', opType: 'min', constraints: canon, variables: canonVars, generals: canonGenerals }, solveLPAsync, { exact: false });
       if (solveGeneration !== _solverRunGeneration) return;
       if (r2 && r2.feasible) result = r2;
     } catch (e) { /* keep the weighted result */ }

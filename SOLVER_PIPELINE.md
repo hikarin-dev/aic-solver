@@ -364,7 +364,26 @@ writes the averages into the assets:
   `Σ_a A_t,a ≤ Σ_k count_k,t · n_k`; items of one type may share its areas.
   Under PWM an area still counts at its full rate and the duty only scales
   fuel. The round-up shortcut checks these by rounding each type's time up
-  (`_forgeTypeAreasFit`, exact: types only meet in the count).
+  (`_forgeTypeAreasFit`, exact: types only meet in the count). With copies
+  fixed, a relaxed split that rounds past a tier is repaired by largest-
+  remainder rounding within the tier and one capped re-solve
+  (`_forgeTypeAreasRound`) before the exact MILP.
+
+  Idle forges under PWM: a built forge burns no fuel there, so rounding
+  1.32 copies of a 12-forge layout up to 2 leaves ~8 forges idle for free.
+  The round-up shortcut is taken only when it idles under one forge; else
+  the copy pick charges each copy `FORGE_IDLE_WEIGHT` (0.25) of its full
+  fuel, so a remainder goes to a smaller layout when that is close (default
+  plan, 2 regions: 2 × bipolar-12, 24 forges, 4.7 areas idle → bipolar-12 +
+  bipolar-8, 20 forges, −0.07 % Heavy Xiranite). The pick runs under a
+  0.4 s cap: HiGHS finds it within ~0.5 % in 0.15 s and spends seconds
+  proving it, and the fixed re-solve maximises production on it anyway.
+
+  The canonical (determinism) pass pins outputs within ±1e-4 in layout mode:
+  the main MILP is accepted within HiGHS's row-scaled tolerance (~3e-4 on
+  forge plans), so exact pins at its outputs had no feasible point and the
+  pass silently never ran. It also skips the exact MILP (`exact: false`)
+  when the quick whole-area paths miss, keeping the weighted result.
 
   *One item per area* (on by default; URL `fa=0` turns it off) is a solver
   constraint, with Whole Xiragen or PWM alike (PWM counts areas at their full

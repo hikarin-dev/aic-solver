@@ -74,12 +74,22 @@ async function _fpSolveAssignment(plan, products, { mixAll = false } = {}) {
   const classes = [];
   // Every area counts at its full rate, as in the solver: under PWM the duty
   // scales the fuel, not an area's rolls.
+  // `time`: the area time the solver gave this layout's tier, which its
+  // Xiragen pays for (all of it under PWM). The layout here follows it, so a
+  // layout run at 49 % duty shows half its areas idle, not another's.
   plan.layouts.forEach((entry, li) => {
-    entry.tiers.forEach(t => classes.push({ li, proj: t.proj, perCopy: t.count, n: t.count * entry.copies, duty: 1 }));
+    entry.tiers.forEach(t => classes.push({ li, proj: t.proj, perCopy: t.count, n: t.count * entry.copies, duty: 1,
+      time: Object.values(t.areas).reduce((s, v) => s + v, 0) }));
   });
   const cap = (it, c) => forgeAreaRate(arrays[it.typeId], c.proj, plan.rolls) * c.duty;
   const constraints = {}, variables = {}, generals = [];
-  classes.forEach((c, ci) => { constraints[`area_${ci}`] = { max: c.n }; });
+  classes.forEach((c, ci) => {
+    constraints[`area_${ci}`] = { max: c.n };
+    // Soft: going over a tier's area time costs, but stays possible, since
+    // whole areas cannot always match the solver's continuous split.
+    constraints[`tb_${ci}`] = { max: c.time + 1e-6 };
+    variables[`ov_${ci}`] = { [`tb_${ci}`]: -1, cost: 50 };
+  });
   items.forEach((it, i) => {
     const tol = Math.max(1e-3, it.rate * 1e-6);
     const lo = `out_${i}_lo`, hi = `out_${i}_hi`;
@@ -88,7 +98,7 @@ async function _fpSolveAssignment(plan, products, { mixAll = false } = {}) {
     classes.forEach((c, ci) => {
       const k = cap(it, c);
       if (!(k > 0)) return;
-      const out = { [lo]: k, [hi]: k };
+      const out = { [lo]: k, [hi]: k, [`tb_${ci}`]: 1 };
       const sy = `sy_${i}_${ci}`, s1 = `sone_${i}_${ci}`, mix = `mix_${ci}_${it.typeId}`, shr = `shr_${ci}`;
       constraints[sy] = { max: 0 };              // partial fill ≤ its area
       constraints[s1] = { max: 1 };              // one partial area per item and tier
@@ -170,17 +180,23 @@ async function _fpSolveAssignment(plan, products, { mixAll = false } = {}) {
       entry.layout.areas.forEach((a, i) => { if (a[2] === c.proj) idx.push(i); });
       const perCopy = copies.map(() => []);
       const { full, rest } = slotsByClass[ci];
+      // Only as many copies as the areas need take part: an even share of
+      // each item's full areas, then the rest fill them in order. Spare
+      // capacity (PWM, or a layout built for its other tiers) is left whole
+      // in the last copies rather than spread as gaps through all of them.
+      const total = full.reduce((s, l) => s + l.length, 0) + rest.length;
+      const used = Math.min(copies.length, Math.max(1, Math.ceil(total / c.perCopy - 1e-9)));
       const left = [];
       full.forEach(list => {
-        const q = Math.floor(list.length / copies.length);
-        perCopy.forEach(slots => slots.push(...list.splice(0, q)));
+        const q = Math.floor(list.length / used);
+        perCopy.slice(0, used).forEach(slots => slots.push(...list.splice(0, q)));
         left.push(...list);
       });
       left.push(...rest);
-      let j = copies.length - 1;
+      let j = 0;
       left.forEach(slot => {
-        while (j >= 0 && perCopy[j].length >= c.perCopy) j--;
-        if (j >= 0) perCopy[j].push(slot);
+        while (j < copies.length && perCopy[j].length >= c.perCopy) j++;
+        if (j < copies.length) perCopy[j].push(slot);
       });
       perCopy.forEach((slots, cj) => slots.forEach((slot, k) => { if (k < idx.length) copies[cj].set(idx[k], slot); }));
     });
