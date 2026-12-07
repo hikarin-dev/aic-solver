@@ -28,7 +28,9 @@
 // outposts that have Area Defense, against the one that has none.
 const OUTPOST_OPERATOR_BONUS = 20;
 const OUTPOST_DEFENSE_BONUS = 20;
-const OUTPOST_SELL_HOURS = 24;
+// Default: sell every minute, so no reserve or depot cap binds until the
+// player sets how often they actually sell.
+const OUTPOST_SELL_HOURS = 1 / 60;
 // Advanced Settings → Model outposts (om=0 when off). Off, the solver and the
 // summary work as they did before outposts were modelled: every product
 // counts at its price and the bill is the fixed outpostCostDefault.
@@ -50,7 +52,9 @@ function _outpostRegion(regionId) {
 }
 function clampSellHours(v) {
   const n = parseFloat(v);
-  return Number.isFinite(n) && n > 0 ? Math.min(24 * 30, Math.max(1 / 60, n)) : OUTPOST_SELL_HOURS;
+  // Whole seconds: a link carries hours to 4 decimals, and 0.0167 h should
+  // read back as the 1 min it was, not as a custom 1.002 min.
+  return Number.isFinite(n) && n > 0 ? Math.round(Math.min(24 * 30, Math.max(1 / 60, n)) * 3600) / 3600 : OUTPOST_SELL_HOURS;
 }
 // The region's per-item depot cap: the user's, or the game's with every depot
 // node upgraded. 0 when neither is known, which means no cap.
