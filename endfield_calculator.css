@@ -835,6 +835,7 @@ body.modal-open { overflow: hidden; }
 .top-btn.active { color: var(--accent-fg); background: var(--accent); border-color: var(--accent); }
 .top-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .top-btn svg, .top-btn i { width: 0.875rem; height: 0.875rem; }
+.top-btn[hidden] { display: none; }
 
 /* legacy aliases — kept for any stale references */
 .main-grid { display: contents; }
@@ -1359,12 +1360,16 @@ header.top-nav > .region-toggle + .top-actions { margin-left: 0; }
   border-bottom: 0;
   row-gap: 0.125rem;
 }
-#panel-adv .prod-options-row + .prod-options-row {
+/* One divider between settings, drawn above each row after the first; the
+   options under a switch hang on its guide line without dividers of their own. */
+#panel-adv .prod-options-row { padding-bottom: 0; border-bottom: 0; }
+#panel-adv .prod-options-row + .prod-options-row,
+#panel-adv .outpost-opts + .prod-options-row {
   margin-top: 0.5rem;
   padding-top: 0.5rem;
   border-top: 1px solid var(--border-inner);
 }
-#panel-adv .prod-options-row:last-child { padding-bottom: 0; border-bottom: 0; }
+#panel-adv .outpost-opts .prod-options-row + .prod-options-row { margin-top: 0; padding-top: 0; border-top: 0; }
 /* Its switches read as a settings list: name on the left, switch on the right. */
 #panel-adv .prod-option-control { flex: 1; justify-content: space-between; }
 .forge-eff-range {
@@ -1423,6 +1428,20 @@ header.top-nav > .region-toggle + .top-actions { margin-left: 0; }
 .forge-layout-actions { display: flex; align-items: center; justify-content: space-between; gap: 0.375rem; }
 .forge-regions-field { display: inline-flex; align-items: center; gap: 0.375rem; }
 .forge-layout-opts .forge-regions { width: 3rem; text-align: right; }
+/* Model outposts' own options hang under its switch the same way. */
+.outpost-opts {
+  display: grid;
+  gap: 0.375rem;
+  margin-top: 0.375rem;
+  margin-left: 0.25rem;
+  padding-left: 0.75rem;
+  border-left: 1px solid var(--border2);
+}
+.outpost-opts[hidden] { display: none; }
+.outpost-opts .prod-options-row { flex-wrap: wrap; row-gap: 0.375rem; }
+.outpost-margin-field { flex-basis: 100%; display: flex; align-items: center; gap: 0.375rem; }
+.outpost-margin-field[hidden] { display: none; }
+.outpost-margin { width: 3.5rem; text-align: right; }
 
 /* FORGE PLAN dialog — array colours: L luminous gold, T turbid violet,
    E equilibrated teal. */
@@ -1795,7 +1814,17 @@ tr:hover td { background: rgba(255,255,255,.02); }
 .status-icon { width: 0.875rem; height: 0.875rem; flex-shrink: 0; }
 .status-icon svg { width: 0.875rem !important; height: 0.875rem !important; display: block; stroke: currentColor; fill: none; stroke-width: 2; }
 
-/* OUTPOST BILL CELL */
+/* OUTPOST BILL — what the outposts take (outposts.js); its label opens the
+   Outposts dialog. "of N" when the reserves hold more than the plan sells. */
+.sg-link {
+  padding: 0; border: 0; background: none; font: inherit; color: inherit; cursor: pointer;
+  text-decoration: underline dotted var(--text3); text-underline-offset: 0.2em;
+}
+.sg-link:hover { color: var(--text); }
+.sg-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 0.125rem; }
+.sg-bill-of { margin-left: 0.375rem; font-weight: 400; color: var(--text3); }
+/* A product's output past the depot cap, lost between selling trips. */
+/* OUTPOST BILL CELL: the fixed bill, when outposts are not modelled */
 .sg-outpost-cell {
   display: flex;
   align-items: center;
@@ -1811,6 +1840,82 @@ tr:hover td { background: rgba(255,255,255,.02); }
   border: 1px solid #27272a;
   text-align: right;
 }
+.summary-rate-over { color: #d28e05; font-size: 0.6875rem; margin-left: 0.3em; }
+.summary-rate-over:empty { display: none; }
+
+/* OUTPOSTS dialog — laid out like the Forge Plan (fp- cards, stats, table). */
+#page-outposts.modal > .body-area.standalone { width: min(72rem, 100%); }
+.op-warn { color: #d28e05 !important; }
+.op-settings { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 1.5rem; }
+.op-field { display: inline-flex; align-items: center; gap: 0.5rem; font-size: 0.75rem; color: var(--text2); }
+.op-field em { font-style: normal; color: var(--text3); font-size: 0.6875rem; }
+.op-field .num-input { width: 5.5rem; text-align: right; }
+.op-field .op-bonus { width: 3.5rem; }
+/* Sell every: interval pills (the region toggle's look, without the dot and
+   lit in the accent), and for Custom a number with its unit. */
+.op-sell { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem; flex-basis: 100%; }
+.op-sell-label { font-size: 0.75rem; color: var(--text2); }
+.op-sell > em { font-style: normal; color: var(--text3); font-size: 0.6875rem; }
+.op-seg { --region: var(--accent); }
+.op-seg .region-pill::before { display: none; }
+.op-seg .region-pill { padding: 0 0.625rem; font-variant-numeric: tabular-nums; }
+.op-sell-custom { display: inline-flex; align-items: center; gap: 0.375rem; }
+.op-sell-num { width: 4.5rem; text-align: right; }
+.op-unit { height: calc(1.5rem + 2px); padding: 0.125rem; }
+.op-unit .region-pill { padding: 0 0.5rem; font-size: 0.6875rem; }
+/* A rounded time whose exact value is in its tooltip. */
+.op-time { text-decoration: underline dotted var(--text3); text-underline-offset: 2px; cursor: help; }
+.op-none { color: var(--text3); }
+.op-section { display: grid; gap: 0.5rem; }
+.op-h { margin: 0; font-size: 0.625rem; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text3); }
+.op-knobs { display: flex; flex-wrap: wrap; gap: 0.375rem 1rem; }
+.op-facts { margin: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.5rem; }
+.op-facts div { display: grid; gap: 0.0625rem; min-width: 0; }
+.op-facts dt { font-size: 0.5625rem; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text3); }
+.op-facts dd { margin: 0; font-size: 0.8125rem; color: var(--text); }
+.op-facts small, .op-fill small { display: block; font-size: 0.625rem; color: var(--text3); }
+.op-fill { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 0.625rem; font-size: 0.75rem; color: var(--text); }
+.op-fill small { display: inline; }
+.op-fill-bar { height: 0.375rem; border-radius: 0.1875rem; background: var(--bg-raised); box-shadow: inset 0 0 0 1px var(--border); overflow: hidden; }
+.op-fill-bar i { display: block; height: 100%; background: var(--positive); border-radius: 0.1875rem; }
+.op-goods { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.125rem; }
+.op-goods li { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 0.375rem; font-size: 0.75rem; color: var(--text3); padding: 0.125rem 0.25rem; border-radius: 0.25rem; }
+.op-goods li.on { color: var(--text); background: var(--bg-inset); }
+.op-goods li b { font-weight: 500; font-variant-numeric: tabular-nums; color: var(--text3); }
+.op-goods li.on b { color: var(--positive); }
+.op-goods .mat-icon { width: 1.25rem; height: 1.25rem; }
+.op-table .op-num { text-align: right; font-variant-numeric: tabular-nums; }
+.op-table th.op-num { text-align: right; }
+
+/* The chart: depot stock and outpost reserves over a few selling trips. */
+.op-chart { position: relative; display: grid; gap: 0.75rem; }
+.op-chart-panels { display: grid; gap: 1rem; }
+.op-panel { margin: 0; display: grid; gap: 0.375rem; }
+.op-panel figcaption { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.25rem 0.625rem; font-size: 0.75rem; }
+.op-panel figcaption strong { color: var(--text); font-weight: 600; }
+.op-panel figcaption span { color: var(--text3); font-size: 0.6875rem; }
+.op-legend i { height: 0.1875rem !important; width: 0.875rem !important; border-radius: 0.125rem; }
+.op-svg { display: block; overflow: visible; }
+.op-grid { stroke: var(--border); stroke-width: 1; }
+.op-axis { font: 10px system-ui, sans-serif; fill: var(--text3); font-variant-numeric: tabular-nums; }
+.op-trip { stroke: var(--border2); stroke-width: 1; }
+.op-trip-label { font: 10px system-ui, sans-serif; fill: var(--text3); }
+.op-cap { stroke: var(--text3); stroke-width: 1; }
+.op-line { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.op-cross { stroke: var(--text2); stroke-width: 1; pointer-events: none; }
+.op-cross[hidden] { display: none; }   /* SVG does not honour `hidden` by itself */
+.op-hit { fill: transparent; cursor: crosshair; }
+.op-tip {
+  position: absolute; z-index: 2; pointer-events: none; min-width: 11rem; max-width: 18rem;
+  display: grid; gap: 0.1875rem; padding: 0.5rem 0.625rem; font-size: 0.6875rem; color: var(--text2);
+  background: var(--bg-raised); border: 1px solid var(--border2); border-radius: 0.375rem;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+}
+.op-tip[hidden] { display: none; }
+.op-tip b { color: var(--text); font-weight: 600; }
+.op-tip span { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 0.375rem; }
+.op-tip i { width: 0.625rem; height: 0.1875rem; border-radius: 0.125rem; }
+.op-tip em { font-style: normal; color: var(--text); font-variant-numeric: tabular-nums; }
 
 /* SUMMARY ACTIONS — Copy and Save, under the table. */
 .sg-save-row {

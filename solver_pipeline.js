@@ -86,9 +86,12 @@
  *
  *  Globals consumed from endfield_calculator.js (present at call time):
  *    production, rawLimits, facilityLimits, prices, powerBatteries
- *    outpostCostDefault, tempPinnedId
+ *    tempPinnedId
  *    priceOf, prodEntry, isFixed, recipeFor, getSolverWeight
  *    computeSummary, renderProducts, fmt, setSliderFill
+ *
+ *  Globals consumed from outposts.js:
+ *    outpostModel (_addOutpostBlock), summaryMoney (the solve log)
  *
  *  Globals consumed from assets/recipes.js:
  *    recipesByOutput, recipesByInput, recipeById, forcedRawSet, forcedDisposalSet
@@ -639,6 +642,124 @@ function _addDepotSupply(constraints, variables, targetId = null) {
     constraints[capName] = { max: rate };
     variables[name] = { [balance]: 1, [capName]: 1 };
     if (targetId && d.matId === targetId) variables[name].obj = 1;
+  });
+}
+
+// _addOutpostBlock: where a priced product's value comes from (outposts.js
+// holds the settings and the same model for the summary and the chart).
+//
+// Each outpost earns stock bills into a reserve at a steady rate and pays them
+// out for the goods it lists. Selling every T hours, it can pay at most
+// min(rate, reserve cap ÷ T) an hour. A product's output is either sold to an
+// outpost that lists it (os_k_X) or left in the depot as excess (xs_X); both
+// count at its price, and a sale counts (1 + outpost weight) times over, so
+// the plan fills the reserves first and builds up excess second. Output piles
+// up in the depot between trips, and past its per-item cap it is lost: what
+// a product credits is held to cap ÷ T. Output beyond what it credits earns
+// nothing, and the facilities that make it cost, so the plan stops short of
+// it unless a pin asks for it.
+//
+//   sold_X:  net output(X) − bu_X − Σ_k os_k_X − xs_X ≥ 0
+//   bcap_X:  bu_X ≤ battery burn(X)
+//   dcap_X:  Σ_k os_k_X + xs_X ≤ depot cap ÷ T            (per minute)
+//   opr_k:   Σ_X price(X) · os_k_X ≤ bills the outpost pays (per minute)
+//
+// Power batteries are not in the LP: the summary subtracts what they burn from
+// the product's rate and sells what is left, or bills a shortfall at the
+// price. bu_X is the burn covered from output, worth a little more than a sale
+// so output covers the burn first; a shortfall stays possible, as before.
+//
+// One item per outpost (Advanced Settings): a product sells to one outpost at
+// most. opz_k_X ∈ {0,1} opens the lane; Σ_k opz_k_X ≤ 1. Each open lane costs
+// outpostItem × what that outpost pays, so an outpost is served by one product
+// unless that leaves its reserve short (a sale counts outpost weight times the
+// penalty's scale) or costs more than that in excess.
+//
+//   one_X:   Σ_k opz_k_X ≤ 1
+//   lane_k_X: os_k_X − (pays_k ÷ price) · opz_k_X ≤ 0
+//
+// The forge polish (_forgeImproveCopies) keeps the lanes the solve chose.
+//
+// Minimum viable plan (Advanced Settings): excess counts only up to a margin of
+// N% of what the outposts pay, so past the bill and the margin more output
+// earns nothing, and the raw-use cost (_addRawUseCost) trims it back.
+//
+//   margin:  Σ_X price(X) · xs_X ≤ N% · Σ_k pays_k + Σ_X price(X) · 0.001
+function _addOutpostBlock(constraints, variables, generals, soldIds, netTermsByItem, drainTermsByItem) {
+  const model = typeof outpostModel === 'function' ? outpostModel() : null;
+  const W = 1 + Math.max(0, getSolverWeight('outpost'));
+  const outposts = model?.outposts || [];
+  const capPerMin = model?.itemCapPerMin;
+  const lanePenalty = Math.max(0, getSolverWeight('outpostItem'));
+  // Rates are kept to 3 decimals, and rounding them can take a plan that meets
+  // the bill exactly to just under it (102,959.4 of 102,960 at 0%). So the
+  // margin also allows one rate step (0.001/min) of every product sold: a
+  // surplus of a few bills an hour, never a shortfall.
+  if (model?.marginPerMin != null) {
+    const step = [...soldIds].reduce((s, iid) => s + priceOf(iid) * 1e-3, 0);
+    constraints.margin = { max: model.marginPerMin + step };
+  }
+  const burn = new Map((typeof powerBatteries !== 'undefined' ? powerBatteries : [])
+    .map(pb => [pb.matId, Math.max(0, Number(pb.rate) || 0)]));
+  outposts.forEach(o => { constraints[`opr_${o.k}`] = { max: o.paysPerHour / 60 }; });
+  soldIds.forEach(iid => {
+    const price = priceOf(iid);
+    const row = `sold_${iid}`;
+    const add = (ri, c) => { variables[`x_${ri}`][row] = (variables[`x_${ri}`][row] || 0) + c; };
+    (netTermsByItem.get(iid) || []).forEach(([ri, c]) => add(ri, c));
+    (drainTermsByItem.get(iid) || []).forEach(([ri, rate]) => add(ri, -rate));
+    constraints[row] = { min: 0 };
+    if (burn.get(iid) > 0) {
+      constraints[`bcap_${iid}`] = { max: burn.get(iid) };
+      variables[`bu_${iid}`] = { [row]: -1, [`bcap_${iid}`]: 1, value: price * (W + 1) };
+    }
+    const cap = Number.isFinite(capPerMin) && capPerMin < 1e6 ? `dcap_${iid}` : null;
+    if (cap) constraints[cap] = { max: capPerMin };
+    const take = coefs => ({ [row]: -1, ...(cap ? { [cap]: 1 } : {}), ...coefs });
+    variables[`xs_${iid}`] = take({ value: price, ...(constraints.margin ? { margin: price } : {}) });
+    const lanes = outposts.filter(o => o.items.has(iid));
+    lanes.forEach(o => {
+      const os = `os_${o.k}_${iid}`;
+      variables[os] = take({ [`opr_${o.k}`]: price, value: price * W });
+      if (!model.unique) return;
+      const z = `opz_${o.k}_${iid}`, lane = `lane_${o.k}_${iid}`;
+      constraints[lane] = { max: 0 };
+      variables[os][lane] = 1;
+      variables[z] = { [lane]: -(o.paysPerHour / 60) / price, [`one_${iid}`]: 1, value: -lanePenalty * o.paysPerHour / 60 };
+      generals.push(z);
+    });
+    if (model.unique && lanes.length) constraints[`one_${iid}`] = { max: 1 };
+  });
+}
+
+// Minimum viable plan: what the plan draws of each limited raw resource costs
+// `raw` per whole limit used (so 1% of any limit costs the same), enough to
+// outweigh the machine and power tie-breaks and far below what a sale earns.
+// Limited raws are read off their raw_X rows as built, so gas catalyst drains
+// count. Xiranite from Forge costs against its facility limit's output
+// (forgeXiraniteCap); any other raw with no limit set (Clean Water) per unit
+// as if its limit were the median of the limits that are set.
+function _addRawUseCost(constraints, variables, graph, inputTermsByItem) {
+  const w = Math.max(0, getSolverWeight('raw'));
+  if (!(w > 0)) return;
+  const caps = new Map(rawLimits.filter(rl => Number(rl.cap) > 0).map(rl => [rl.matId, Number(rl.cap)]));
+  const sorted = [...caps.values()].sort((a, b) => a - b);
+  const scale = sorted.length ? sorted[Math.floor(sorted.length / 2)] : 600;
+  const charge = (name, amount) => {
+    const v = variables[name];
+    if (v && amount) v.value = (v.value || 0) - amount;
+  };
+  graph.itemNodes.forEach((info, iid) => {
+    if (!info.isRawMaterial) return;
+    const row = `raw_${iid}`;
+    if (caps.has(iid) && constraints[row]) {
+      const cost = w / caps.get(iid);
+      Object.entries(variables).forEach(([name, v]) => { if (v[row]) charge(name, cost * v[row]); });
+    } else if (!rawLimits.some(rl => rl.matId === iid)) {
+      const own = iid === FORGE_XIRANITE_ID && typeof forgeXiraniteCap === 'function' ? forgeXiraniteCap() : null;
+      const per = w / (own > 0 ? own : scale);
+      (inputTermsByItem.get(iid) || []).forEach(([ri, c]) => charge(`x_${ri}`, per * c));
+    }
   });
 }
 
@@ -1697,6 +1818,18 @@ async function _mapLimit(items, limit, fn) {
    solves once with those copies fixed and keeps the answer unless some
    layout runs at full duty (the build is short of capacity), in which case
    it takes the full path. The settled solve on release always re-picks. */
+// One item per outpost's lane binaries (_addOutpostBlock), and the model with
+// them held at `result`'s choice.
+const _outpostLaneInt = g => g.startsWith('opz_');
+function _fixOutpostLanes(model, others, result) {
+  const constraints = { ...model.constraints }, variables = { ...model.variables };
+  others.filter(_outpostLaneInt).forEach(z => {
+    const row = `${z}_fix`;
+    constraints[row] = { equal: Math.round(Number(result?.[z]) || 0) };
+    variables[z] = { ...variables[z], [row]: 1 };
+  });
+  return { model: { ...model, constraints, variables }, others: others.filter(g => !_outpostLaneInt(g)) };
+}
 function _fixForgeCopies(model, others, ks, copies) {
   const fixed = { ...model, generals: others, constraints: { ...model.constraints }, variables: { ...model.variables } };
   ks.forEach(k => {
@@ -1812,6 +1945,10 @@ function _forgeObjective(model, result) {
    the pick's fuel, which ran to its 0.5 s cap on every settled solve and
    improved nothing on the reference plans. */
 async function _forgeImproveCopies(model, others, ks, copies, best, solveFn, budget = 4) {
+  // One item per outpost: these re-solves only move forge copies, so they keep
+  // the outpost lanes `best` opened. Left free, the lane binaries made each
+  // one ~5x slower (340 ms against 60 on the reference plan).
+  if (others.some(_outpostLaneInt)) ({ model, others } = _fixOutpostLanes(model, others, best));
   const lays = window.FORGE_LAYOUTS?.layouts || [];
   const info = k => ({
     kind: lays[k]?.kind,
@@ -4033,6 +4170,9 @@ function _installMetastorageVariable(
   };
   const upper = `ub_net_${itemId}`;
   if (constraints[upper]) variables.meta_import[upper] = 1;
+  // A sold product's import earns through its sales (_addOutpostBlock).
+  const sold = `sold_${itemId}`;
+  if (constraints[sold]) variables.meta_import[sold] = 1;
   return { itemId, cost, budget, cycleSeconds: Number(cfg.cycleSeconds) || 3600 };
 }
 
@@ -4491,10 +4631,23 @@ async function runSolver(inPlace = false, pinAll = false) {
     ? DEGENERATE_TARGET_WEIGHT
     : TARGET_WEIGHT;
 
+  // Priced targets earn through the outposts and the depot rather than
+  // straight off their output (_addOutpostBlock). Pinned ones too: their
+  // output is fixed, but where it sells still takes up outpost reserves.
+  // With Model outposts off (outposts.js) every target earns at its price.
+  const soldIds = new Set();
+  if (!pinAll && outpostsOn) graph.itemNodes.forEach((info, iid) => {
+    if (info.isRawMaterial || !productionSet.has(iid) || !(priceOf(iid) > 0)) return;
+    if ((netTermsByItem.get(iid) || []).length) soldIds.add(iid);
+  });
+  if (soldIds.size) _addOutpostBlock(constraints, variables, generals, soldIds, netTermsByItem, drainTermsByItem);
+  if (soldIds.size && outpostModel().marginPerMin != null) _addRawUseCost(constraints, variables, graph, inputTermsByItem);
+
   const effectivePriceByItem = new Map();
   graph.itemNodes.forEach((info, iid) => {
     if (info.isRawMaterial) return;
     if (pinnedIds.has(iid)) return;
+    if (soldIds.has(iid)) { effectivePriceByItem.set(iid, 0); return; }
     const pr = priceOf(iid);
     const effectivePrice = (pr > 0 && productionSet.has(iid)) ? pr
       : priorityWeightMap.has(iid) ? priorityWeightMap.get(iid)
@@ -4925,12 +5078,9 @@ async function runSolver(inPlace = false, pinAll = false) {
   });
   _lastSolvedRates = Object.fromEntries(production.map(p => [p.id, p.rate]));
 
-  // Log income, net (after battery cost and outpost fixed cost), and timing.
-  const outpostCost = parseFloat((document.getElementById('outpost-cost')?.value||'').replace(/,/g,'')) || 0;
-  const incomeHr = production.reduce((s, p) => s + priceOf(p.id) * Math.max(0, p.rate) * 60, 0);
-  const batCostHr = powerBatteries.reduce((s, pb) => s + pb.rate * priceOf(pb.matId) * 60, 0);
-  const netHr = incomeHr - outpostCost - batCostHr;
-  logS(`Income ${fmt(incomeHr)}/hr · net ${netHr >= 0 ? '+' : ''}${fmt(netHr)}/hr`);
+  // Log income, the outpost bill and the net, as the summary shows them.
+  const { incomeHr, billHr, netHr } = summaryMoney();
+  logS(`Income ${fmt(incomeHr)}/hr · outposts ${fmt(billHr)}/hr · net ${netHr >= 0 ? '+' : ''}${fmt(netHr)}/hr`);
   if (_metastorageEnabled()) {
     const metaText = _lastMetastorageImport
       ? `imports ${itemById[_lastMetastorageImport.itemId]?.name || _lastMetastorageImport.itemId} at ${uvTrimZeros(_lastMetastorageImport.ratePerMinute.toFixed(3))}/min`

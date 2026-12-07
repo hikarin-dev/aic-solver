@@ -8,6 +8,25 @@
 //            Discourages running unnecessary intermediate steps when profit is equal.
 //            Keep small so it never overrides real profit differences.
 //
+// outpost  — how much more a product sold to an outpost counts than the same
+//            product left unsold in the depot (excess stock). A sale is worth
+//            its price × (1 + outpost); excess, its price. High enough that the
+//            solver fills every outpost's stock bill reserve before it builds up
+//            excess, while excess still decides between plans that fill them
+//            equally. See _addOutpostBlock in solver_pipeline.js.
+//
+// outpostItem — with "One item per outpost" on: what each product an outpost
+//            buys costs, as a share of what that outpost pays. 0.05 means a
+//            second product is worth adding to an outpost only when one leaves
+//            its reserve more than ~0.5% short (a sale counts `outpost` times
+//            over) or would cost over 5% of its pay in excess.
+//
+// raw      — with "Minimum viable plan" on: the cost of using a whole raw
+//            resource limit (any one; 1% of a limit costs raw × 0.01). Far
+//            above the machine/power tie-breaks, far below what a sale earns,
+//            so the plan fills the outposts and the margin, then draws as
+//            little of the limits as it can.
+//
 // power    — additional penalty per kW of facility power draw, per facility.
 //            Total per-facility penalty = machine + power * facility.power_kw.
 //            Set to 0 to disable (power-blind, original behaviour).
@@ -19,6 +38,9 @@ window.SOLVER_CONFIG = {
     surplus: 0.05,
     machine: 0.001,
     power:   0.00005,
+    outpost: 10,
+    outpostItem: 0.05,
+    raw:     10,
     // Virtual price applied to zero-price production targets so the LP
     // maximises their output instead of conserving resources.
     // Must exceed machine + power penalties; keep well below real item prices.

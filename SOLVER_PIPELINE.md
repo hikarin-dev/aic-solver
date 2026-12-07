@@ -519,8 +519,12 @@ The default (non-pinAll) solve is a single HiGHS pass maximising:
 
 ```
 max  value − (MACHINE_PENALTY + POWER_WEIGHT·kW) · Σ_r x_r
-       where  value = Σ_X price(X)·net_rate(X) − SURPLUS_PENALTY·Σ_X surp_X
+       where  value = Σ_X sales value(X) − SURPLUS_PENALTY·Σ_X surp_X
 ```
+
+A priced production target earns through the outposts and the depot rather
+than straight off its net rate — see [Outposts](#outposts-sales-reserves-and-the-depot)
+below. Unpriced targets keep the virtual `target` weight on their net rate.
 
 `SURPLUS_PENALTY` (default 0.05) nudges the LP away from generating zero-price
 dead-end byproducts. `MACHINE_PENALTY` (0.001) + `POWER_WEIGHT`·kW per facility
@@ -542,6 +546,87 @@ the LP objective no longer needs to reason about physical buildings.
 settled solve (`packMultiFormula`) and stays heuristic during a drag
 (`packMultiFormulaFast`) — both yield identical item rates, so only the
 building/power split is deferred to settle.
+
+### Outposts: sales, reserves and the depot
+
+`_addOutpostBlock` (`solver_pipeline.js`), with the settings and the shared
+ledger in `outposts.js`. The game data is in `assets/price.json`: each region
+profile carries `outposts` (from `SettlementBasicDataTable` at the top level:
+the base `earnPerHour` into the reserve, the `reserve` cap, whether the outpost
+has Area Defense, and the goods it buys) and `depotItemCap` (the local depot's
+per-item capacity with every depot node upgraded: 90,000 in Wuling, 80,000 in
+Valley IV).
+
+An outpost earns stock bills into its reserve at `base × (1 + operator bonus +
+defense bonus)` an hour: 20% for an operator with its earning-speed tag, 20%
+for Area Defense won in Auto-Defense (not in the tables; it matches the in-game
+estimates, 42,000 / 27,360 / 33,600 for Wuling's three). Selling every `T`
+hours, it can pay at most `min(rate, reserve cap ÷ T)` an hour. Output piles up
+in the depot between trips, so an item credits at most `depot cap ÷ T`; the
+rest is lost.
+
+```
+sold_X:  net output(X) − bu_X − Σ_k os_k_X − xs_X ≥ 0
+bcap_X:  bu_X ≤ battery burn(X)
+dcap_X:  Σ_k os_k_X + xs_X ≤ depot cap ÷ (60·T)        (per minute)
+opr_k:   Σ_X price(X)·os_k_X ≤ pays(k) ÷ 60            (bills per minute)
+
+value:   os_k_X → price·(1 + W_outpost)   xs_X → price   bu_X → price·(2 + W_outpost)
+```
+
+`os_k_X` is X sold to outpost k (only for goods k lists), `xs_X` is X left in
+the depot as excess stock. `W_outpost` (`weights.outpost`, 10) makes a sale
+count more than excess, so the plan empties every reserve before it builds up
+stock, and excess still decides between plans that empty them equally. `bu_X`
+covers what power batteries burn (they are not in the LP), ahead of any sale;
+a shortfall is still allowed and billed at the price in the summary. A meta
+import of X feeds `sold_X` too. Pinned targets are included: their output is
+fixed, but where it sells still takes up reserves.
+
+Because both sales and excess count at their price, selling often enough that
+no cap binds gives the same plan as before outposts were modelled: on the
+default config "every minute" reproduces it exactly. At 24 hours Heavy
+Xiranite is held to 62.5/min and the plan spreads into Pyrrolite Part and SC
+Wuling Battery; at 96 hours the reserve caps bind too (7.7M ÷ 96 = 80,208/hr).
+
+The summary does not read the solve's sale variables. It recomputes the split
+from the final rates (`outpostLedger`: a small LP over the goods' credited
+rates and the outposts' pay, memoised), so pinAll solves and battery edits
+show the same numbers: **Income** is every product's credited value, the
+**Outpost bill** what the outposts take of it (with "of N" when reserves are
+left unspent), and **Net profit** the excess left in the depot. The Outposts
+dialog shows the same ledger, a per-product depot table, and a chart that
+simulates the depot and the reserves over a few trips from empty.
+
+The settings are per region: they travel in the region's side pane
+(`captureRegionPanels`) with its production and limits. **Model outposts** in
+Advanced Settings (`outpostsOn`, `om=0` in links when off) turns the block
+off: no target is sold, every priced target earns at its price as before, and
+the summary bills the region's fixed `outpostCostDefault` (`oc=`).
+
+Two more switches under it, shared like the rest of Advanced Settings:
+
+- **One item per outpost** (`outpostUnique`, `ou=1`): each product sells to
+  one outpost at most. Binary `opz_k_X` opens a lane (`one_X`: Σ_k ≤ 1;
+  `lane_k_X`: os ≤ pays ÷ price × opz), and each open lane costs
+  `weights.outpostItem` (0.05) × what that outpost pays, so an outpost takes a
+  second product only when one would leave its reserve over ~0.5% short or
+  cost more than 5% of its pay in excess. The forge polish
+  (`_forgeImproveCopies`) holds the lanes the solve chose (`_fixOutpostLanes`);
+  left free they made each of its re-solves ~5× slower. The summary's split
+  (`_allocateOutposts`) solves the same lanes as a small MIP.
+- **Minimum viable plan** (`outpostMargin`, `mv=N`): a `margin` row caps the
+  excess credited at N% of what the outposts pay, so output past the bill and
+  the margin earns nothing, and `_addRawUseCost` charges `weights.raw` (10)
+  per whole raw limit drawn: limited raws on their `raw_X` rows, Xiranite from
+  Forge against `forgeXiraniteCap()`, other unlimited raws per unit at the
+  median limit. The plan then fills the outposts and the margin and draws as
+  little of the limits as it can. The weights treat every limit alike, so
+  the raw that earns the most per share of its limit goes first (on the
+  default config Xiranite from Forge stays at its cap). On the
+default Wuling config it costs about 0.25–0.4 s a solve, almost all of it in
+the forge-layout pass (`_forgeImproveCopies` runs more rounds on the plan it
+gives); with forge layouts off it is about 0.1 s.
 
 ### Surplus variables
 
@@ -850,6 +935,7 @@ null || !isFinite(mx)` — NOT `!mx`. Zero is a valid upper bound (facility
 | Understand battery display               | `computeSummary` in `endfield_calculator.js`                |
 | Change facility/power counting            | `buildPlanAggregates` in `solver_pipeline.js`                |
 | Change automatic Metastorage selection    | `_metastorageCandidates` + Phase 3 in `solver_pipeline.js`    |
+| Change how outposts pay / the depot cap   | `_addOutpostBlock` in `solver_pipeline.js`, settings and ledger in `outposts.js` |
 
 ---
 

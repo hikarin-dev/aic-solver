@@ -114,6 +114,9 @@ async function loadPrices() {
         id: p.id,
         name: p.name || p.id,
         prices: Object.fromEntries(Object.entries(p.prices || {}).map(([k, v]) => [k, Number(v) || 0])),
+        // The region's outposts and depot cap (OUTPOSTS, outposts.js).
+        outposts: Array.isArray(p.outposts) ? p.outposts : [],
+        depotItemCap: Number(p.depotItemCap) || 0,
       }));
     }
   } catch (e) {}
@@ -259,7 +262,11 @@ let powerBatteries = [];
 // `stock` null means "don't track a quantity" — the LP is unaffected either way,
 // since only ratePerMin enters the model (see _addDepotSupply).
 let depotItems     = [];
-let outpostCostDefault = 59688;
+// The outposts and how often the player sells: outposts.js. With Model
+// outposts off, the summary bills this fixed amount an hour instead (one per
+// region, in its side pane).
+const OUTPOST_COST_DEFAULT = 59688;
+let outpostCostDefault = OUTPOST_COST_DEFAULT;
 let autoMetaTransfer = false;
 let roundUpFacilities = false;
 // Defrag sources: Tree, Graph and Cost give each product its own source of an
@@ -530,13 +537,12 @@ function saveStateNow() {
 function _doSave() {
   try {
     const autoSolve = document.getElementById('auto-solve-toggle')?.checked ?? true;
-    const outpostCost = parseFloat((document.getElementById('outpost-cost')?.value||'').replace(/,/g,'')) || outpostCostDefault;
     localStorage.setItem(STORAGE_KEY, JSON.stringify({
       production, rawLimits, facilityLimits, powerBatteries, depotItems,
       regionProfiles: regionStash,
       priceProfile: priceProfileId,
       priceOverrides: Object.fromEntries(priceProfiles.map(p => [p.id, priceOverrides(p.id)])),
-      autoSolve, prioritizeUnsellable: prioritizeUnsellableOn(), outpostCost,
+      autoSolve, prioritizeUnsellable: prioritizeUnsellableOn(), outposts: outpostStateForSave(), outpostCost: outpostCostDefault, ...outpostOptionsForSave(),
       autoMetaTransfer, roundUpFacilities, forgeEfficiency, forgeLayoutMode, forgeRegions, forgeCoreArea, forgeWholeFuel,
       forgePureAreas, rebuildPhase, xiraniteAsRaw, defragSources,
       disabledRecipes: [...disabledRecipes],
@@ -560,6 +566,12 @@ function _doSave() {
    pp is the active price profile and pr its edits against the bundled prices,
    as item:price, with item:- for a bundled item that was removed. Only the
    active profile travels; a link with pp but no pr means its bundled prices.
+   om=0 turns Model outposts off, ou=1 sells each product to one outpost at
+   most, and mv=N plans the minimum viable build with an N% margin; sh, dc and ot are the Outposts settings
+   (outposts.js): hours between selling trips, region:depot cap, and
+   outpost:operator bonus:0 where Area Defense is not done (the outpost id
+   without its stm_ prefix). oc is the fixed outpost bill the summary uses
+   while outposts are not modelled.
 ═══════════════════════════════════════════════ */
 // Both deferred past loadPrices(), which they need to resolve against:
 let _pendingSavedPrices = null; // { profileId, overrides: { profileId: diff } } from localStorage
@@ -787,9 +799,8 @@ function encodeStateToUrl() {
     if (forgeCoreArea) parts.push('fc=1');
     if (!forgeWholeFuel) parts.push('fw=0');
     if (!forgePureAreas) parts.push('fa=0');
-
-    const outpostCost = parseFloat((document.getElementById('outpost-cost')?.value || '').replace(/,/g, '')) || outpostCostDefault;
-    if (outpostCost) parts.push('oc=' + outpostCost);
+    encodeOutpostParams(parts);
+    if (outpostCostDefault) parts.push('oc=' + outpostCostDefault);
 
     history.replaceState(null, '', parts.length ? '#' + parts.join('&') : location.pathname + location.search);
   } catch (e) {}
@@ -865,6 +876,10 @@ function _decodePanels(map) {
   if (map.pu !== undefined) panels.prioritizeUnsellable = map.pu === '1';
   panels.autoMetaTransfer = map.mt === '1';
   panels.rebuildPhase = rebuildPhaseByNo(map.rp)?.phase ?? null;
+  // The region's outpost profile, like mt: a link without sh, dc or ot has
+  // the defaults. Without oc the fixed bill is left as it is.
+  panels.outposts = decodeOutpostParams(map);
+  if (map.oc != null) panels.outpostCost = parseFloat(map.oc) || 0;
   return panels;
 }
 
@@ -873,7 +888,7 @@ function decodeStateFromUrl(hash = location.hash) {
     if (!hash || hash.length <= 1) return false;
     const map = _hashParams(hash);
     // Require at least one recognised side-pane key (also rejects old #s= base64 URLs)
-    if (!map.t && !map.rl && !map.fl && !map.b && !map.dr && !map.dp && !map.pp && !map.pr && map.as === undefined && map.mt === undefined && map.c === undefined && !map.oc && map.fe === undefined && map.fm === undefined && map.fr === undefined && map.fc === undefined && map.fw === undefined && map.fa === undefined) return false;
+    if (!map.t && !map.rl && !map.fl && !map.b && !map.dr && !map.dp && !map.pp && !map.pr && map.as === undefined && map.mt === undefined && map.c === undefined && !map.oc && !map.om && !map.ou && !map.mv && !map.sh && !map.dc && !map.ot && map.fe === undefined && map.fm === undefined && map.fr === undefined && map.fc === undefined && map.fw === undefined && map.fa === undefined) return false;
 
     // A link without `dr` describes an all-recipes-enabled build, so this has to
     // clear any filter already in effect rather than leave it standing. An index
@@ -929,8 +944,11 @@ function decodeStateFromUrl(hash = location.hash) {
     forgeWholeFuel = map.fw !== '0';
     forgePureAreas = map.fa !== '0';
     syncForgeEfficiency();
-
-    if (map.oc != null) outpostCostDefault = parseFloat(map.oc) || 0;
+    // Like fe: a link without om has outposts modelled; without ou or mv,
+    // those two options are off.
+    applyOutpostOptions({ outpostsOn: map.om !== '0', outpostUnique: map.ou === '1', outpostMargin: map.mv });
+    applyOutpostState(panels.outposts);
+    if (panels.outpostCost != null) outpostCostDefault = panels.outpostCost;
 
     return true;
   } catch (e) { return false; }
@@ -974,7 +992,9 @@ function _applyStateSnapshot(s) {
   // Always applied, never "only if present": a half-restored recipe filter would
   // silently solve a different graph than the state being loaded describes.
   setDisabledRecipes(s.disabledRecipes);
+  applyOutpostState(s.outposts);
   if (s.outpostCost != null) outpostCostDefault = s.outpostCost;
+  applyOutpostOptions(s);
   if (s.autoMetaTransfer != null) autoMetaTransfer = !!s.autoMetaTransfer;
   if (s.roundUpFacilities != null) roundUpFacilities = !!s.roundUpFacilities;
   rebuildPhase = rebuildPhaseByNo(s.rebuildPhase)?.phase ?? null;
@@ -1007,8 +1027,10 @@ function _applyStateSnapshot(s) {
    limits and power consumption. Switching region (setRegion) puts the one
    being left away in regionStash and brings the other's back, so nothing set
    up for one region is touched by working on the other. Prices were already
-   per region (see PRICES). Everything else — auto-solve, the Advanced
-   Settings, the outpost bill, the recipe switches — is shared.
+   per region (see PRICES), and so are the outpost settings (the Outposts
+   dialog, and the fixed outpost bill used when outposts are not modelled).
+   Everything else — auto-solve, the Advanced Settings, the recipe switches —
+   is shared.
 
    The live state is always the active region's, and is what a link carries.
    regionStash holds the regions that are not active, and is saved with the
@@ -1020,11 +1042,13 @@ let regionStash = {};   // { regionId: panels } for every region but the active 
 
 function emptyRegionPanels() {
   return { production: [], rawLimits: [], facilityLimits: [], powerBatteries: [], depotItems: [],
-           rebuildPhase: null, autoMetaTransfer: false, prioritizeUnsellable: false };
+           rebuildPhase: null, autoMetaTransfer: false, prioritizeUnsellable: false,
+           outposts: null, outpostCost: OUTPOST_COST_DEFAULT };
 }
 function captureRegionPanels() {
   return { production, rawLimits, facilityLimits, powerBatteries, depotItems,
-           rebuildPhase, autoMetaTransfer, prioritizeUnsellable: !!prioritizeUnsellableOn() };
+           rebuildPhase, autoMetaTransfer, prioritizeUnsellable: !!prioritizeUnsellableOn(),
+           outposts: outpostStateForSave(), outpostCost: outpostCostDefault };
 }
 // Make `panels` the live side pane. The caller re-renders and re-solves.
 function applyRegionPanels(panels) {
@@ -1037,6 +1061,8 @@ function applyRegionPanels(panels) {
   rebuildPhase = rebuildPhaseByNo(p.rebuildPhase)?.phase ?? null;
   _phaseDisplaced = {};
   autoMetaTransfer = !!p.autoMetaTransfer;
+  applyOutpostState(p.outposts);
+  outpostCostDefault = Number.isFinite(Number(p.outpostCost)) ? Number(p.outpostCost) : OUTPOST_COST_DEFAULT;
   const puTog = document.getElementById('prioritize-unsellable-toggle');
   if (puTog) puTog.checked = !!p.prioritizeUnsellable;
   tempPinnedId = null;
@@ -1084,6 +1110,8 @@ function _readSavedRegions() {
       rebuildPhase: p.rebuildPhase ?? null,
       autoMetaTransfer: !!p.autoMetaTransfer,
       prioritizeUnsellable: !!p.prioritizeUnsellable,
+      outposts: p.outposts && typeof p.outposts === 'object' ? p.outposts : null,
+      outpostCost: p.outpostCost != null ? Number(p.outpostCost) || 0 : OUTPOST_COST_DEFAULT,
     });
     Object.entries(s.regionProfiles || {}).forEach(([id, p]) => {
       if (p && typeof p === 'object') regionStash[id] = fix(p);
@@ -1342,6 +1370,7 @@ function switchTab(t) {
   closePriceSearch();
   if (t === 'prices') renderPricesTab();
   if (t === 'recipes') renderRecipesTab();
+  if (t === 'outposts') renderOutpostsTab();
   if (t === 'saved') renderSavedTab();
   if (t === 'forge' && typeof renderForgePlan === 'function') renderForgePlan();
   if (modal) {
@@ -2554,6 +2583,7 @@ async function setRegion(id, from) {
     selectPriceProfile(id);
     applyRegionPanels(next);
     if (document.getElementById('page-prices')?.classList.contains('open')) renderPricesTab();
+    refreshOutpostsIfOpen();
     showToast(inDialog ? `Production and limits also switched to ${name}`
       : `Now on ${name}: its own production, limits and prices`, region?.color);
     _productionChanged();
@@ -2844,14 +2874,12 @@ function computeSummary() {
   powerBatteries.forEach(pb => {
     netRates[pb.matId] = (netRates[pb.matId] || 0) - pb.rate;
   });
-  const outpostCost = parseFloat((document.getElementById('outpost-cost')?.value||'').replace(/,/g,'')) || outpostCostDefault;
-  const totalFixedCost = outpostCost;
   // The table and the two panes beside it share a grid row: when a new plan
   // changes how many rows any of them has, they glide to their new heights
   // and Buildings slides with them rather than jumping.
   easeHeights(['summary-body', 'ov-raw', 'ov-side'].map(id => document.getElementById(id)), () => {
     const summaryStarted = performance.now();
-    renderSummaryTable(netRates, totalFixedCost, liveUpdate);
+    renderSummaryTable(netRates, liveUpdate);
     _lastSummaryRenderMs = performance.now() - summaryStarted;
     const usageStarted = performance.now();
     renderUsagePanel(_lastPlanAggregates, liveUpdate);
@@ -2859,7 +2887,7 @@ function computeSummary() {
   });
   // A settled solve persists the final slider state. Intermediate pointer
   // positions do not need to churn the persistence debounce timer.
-  if (!liveUpdate) saveState();
+  if (!liveUpdate) { saveState(); refreshOutpostsIfOpen(); }
 }
 
 /* ═══════════════════════════════════════════════
@@ -2889,7 +2917,12 @@ function buildSumTotalRows(totals) {
   }).join('');
 }
 
-function renderSummaryTable(netRates, fixedCost, incremental = false) {
+// A product's rate, plus what it makes past the depot cap where a full depot
+// loses some of it between selling trips (outposts.js).
+function _sumOverflowText(overflow) {
+  return overflow > 5e-4 ? `(${_fmtRate(overflow)} lost to a full depot)` : '';
+}
+function renderSummaryTable(netRates, incremental = false) {
   const el = document.getElementById('summary-body');
   const batRateMap = Object.fromEntries(powerBatteries.map(pb => [pb.matId, pb.rate]));
   const prodIds = new Set(production.map(p => p.id));
@@ -2916,13 +2949,17 @@ function renderSummaryTable(netRates, fixedCost, incremental = false) {
   document.querySelectorAll('#page-main .production-summary-wrap').forEach(w => {
     w.style.width = '100%'; w.style.maxWidth = totalW + 'px';
   });
+  // Income is what the products credit, the outpost bill what the outposts
+  // take of it, and the net what is left in the depot (outposts.js).
+  const { ledger, incomeHr: totalIhr, billHr, paysHr, netHr } = summaryMoney(netRates);
   const rows = [];
   production.forEach(p => {
     const net = netRates[p.id] || 0;
     const batRate = batRateMap[p.id] || 0;
     if (Math.abs(net) < 5e-4 && !(batRate > 0)) return;
     const it = itemById[p.id]; if (!it) return;
-    const ihr = priceOf(p.id) * net * 60;
+    const ihr = summaryRowValueHr(p.id, net, ledger);
+    const overflow = net > 0 ? ledger.items.get(p.id)?.overflow || 0 : 0;
     let statusIcon = p.locked
       ? `<i data-lucide="lock" class="status-icon" style="color:var(--locked);"></i>`
       : p.optimized ? `<i data-lucide="badge-check" class="status-icon" style="color:var(--positive);"></i>` : '';
@@ -2930,20 +2967,24 @@ function renderSummaryTable(netRates, fixedCost, incremental = false) {
     const rateSpan = batRate > 0
       ? `<span class="summary-rate-primary">${_fmtRate(p.rate || 0)}</span><span class="summary-rate-battery" style="color:var(--text3);margin-left:0.3em;">(-${_fmtRate(batRate)})</span>`
       : `<span class="summary-rate-primary">${_fmtRate(net)}</span>`;
-    rows.push({ id: p.id, it, ihr, displayRate: batRate > 0 ? p.rate || 0 : net, batRate, perMinCell: `<span class="per-min-wrap">${iconOrPlaceholder}${rateSpan}</span>` });
+    const overSpan = `<span class="summary-rate-over">${_sumOverflowText(overflow)}</span>`;
+    rows.push({ id: p.id, it, ihr, overflow, displayRate: batRate > 0 ? p.rate || 0 : net, batRate, perMinCell: `<span class="per-min-wrap">${iconOrPlaceholder}${rateSpan}${overSpan}</span>` });
   });
   batOnlyRows.forEach(({ it, net, ihr }) => {
-    rows.push({ id: it.id, it, ihr, displayRate: net, batRate: 0, perMinCell: `<span class="per-min-wrap"><span class="status-icon status-icon-placeholder"></span><span class="summary-rate-primary">${_fmtRate(net)}</span></span>` });
+    rows.push({ id: it.id, it, ihr, overflow: 0, displayRate: net, batRate: 0, perMinCell: `<span class="per-min-wrap"><span class="status-icon status-icon-placeholder"></span><span class="summary-rate-primary">${_fmtRate(net)}</span></span>` });
   });
-  const totalIhr = rows.reduce((s, r) => s + r.ihr, 0);
-  const fc = fixedCost != null ? fixedCost : (parseFloat((document.getElementById('outpost-cost')?.value || String(outpostCostDefault)).replace(/,/g,'')) || 0);
-  const netHr = totalIhr - fc;
   // The workspace stats bar shows these on every tab (usage_views.js).
-  _lastSummaryTotals = { income: totalIhr, bill: fc, net: netHr };
+  _lastSummaryTotals = { income: totalIhr, bill: billHr, net: netHr };
+  const short = paysHr - billHr > 1;
+  const billHTML = () => `-${fmt(billHr)}${short ? `<span class="sg-bill-of">of ${fmt(paysHr)}</span>` : ''}`;
   const totals = [
     { key: 'income', label: 'Income', labelStyle: 'color:var(--text2);', valueCls: 'sg-right td-pos', valueHTML: fmt(totalIhr) },
-    { key: 'outpost', label: 'Outpost bill', labelStyle: 'color:var(--text2);', valueCls: 'sg-outpost-cell td-neg',
-      valueHTML: `<span>-</span><input type="text" inputmode="numeric" id="outpost-cost" value="${fc.toLocaleString('en',{maximumFractionDigits:1})}" class="fac-num-input outpost-input" onchange="outpostCostDefault=parseFloat(this.value.replace(/,/g,''))||0;this.value=outpostCostDefault.toLocaleString('en',{maximumFractionDigits:1});saveState();computeSummary()">` },
+    outpostsOn
+      ? { key: 'outpost', label: `<button type="button" class="sg-link" onclick="switchTab('outposts')">Outpost bill</button>`,
+          labelStyle: 'color:var(--text2);', valueCls: 'sg-right td-neg', valueHTML: billHTML() }
+      // Not modelled: the bill is a fixed amount the player enters.
+      : { key: 'outpost', label: 'Outpost bill', labelStyle: 'color:var(--text2);', valueCls: 'sg-outpost-cell td-neg',
+          valueHTML: `<span>-</span><input type="text" inputmode="numeric" id="outpost-cost" aria-label="Outpost bill per hour" value="${billHr.toLocaleString('en',{maximumFractionDigits:1})}" class="fac-num-input outpost-input" onchange="outpostCostDefault=parseFloat(this.value.replace(/,/g,''))||0;this.value=outpostCostDefault.toLocaleString('en',{maximumFractionDigits:1});saveState();computeSummary()">` },
     { key: 'net', label: 'Net profit', valueCls: `sg-right ${netHr >= 0 ? 'td-pos' : 'td-neg'}`, valueHTML: `${netHr >= 0 ? '+' : ''}${fmt(netHr)}` },
   ];
 
@@ -2958,6 +2999,8 @@ function renderSummaryTable(netRates, fixedCost, incremental = false) {
       if (rate) rate.textContent = _fmtRate(row.displayRate);
       const battery = rateCells.get(row.id)?.querySelector('.summary-rate-battery');
       if (battery) battery.textContent = `(-${_fmtRate(row.batRate)})`;
+      const over = rateCells.get(row.id)?.querySelector('.summary-rate-over');
+      if (over) over.textContent = _sumOverflowText(row.overflow);
       const bill = billCells.get(row.id);
       if (bill) {
         bill.textContent = fmt(row.ihr);
@@ -2966,6 +3009,8 @@ function renderSummaryTable(netRates, fixedCost, incremental = false) {
     });
     const income = el.querySelector('[data-summary-total="income"]');
     if (income) income.textContent = fmt(totalIhr);
+    const bill = el.querySelector('[data-summary-total="outpost"]');
+    if (bill && outpostsOn) bill.innerHTML = billHTML();
     const net = el.querySelector('[data-summary-total="net"]');
     if (net) {
       net.textContent = `${netHr >= 0 ? '+' : ''}${fmt(netHr)}`;
@@ -3067,7 +3112,7 @@ async function copySummaryImage(btn) {
    A snapshot captures:
      • A `state` blob — every sidenav input (rawLimits, facilityLimits,
        production with pinned flags + recipe overrides, powerBatteries,
-       outpostCost). This is what loadSnapshot restores.
+       the Outposts settings). This is what loadSnapshot restores.
      • A pre-rendered `rows` + totals — frozen display for the saved tab,
        so it stays readable even if recipe data later changes.
 ═══════════════════════════════════════════════ */
@@ -3086,13 +3131,14 @@ function snapshotRowsFromCurrent() {
   powerBatteries.forEach(pb => { netRates[pb.matId] = (netRates[pb.matId] || 0) - pb.rate; });
 
   const batRateMap = Object.fromEntries(powerBatteries.map(pb => [pb.matId, pb.rate]));
+  const ledger = outpostLedger(netRates);
   const rows = [];
   production.forEach(p => {
     const net = netRates[p.id] || 0;
     const batRate = batRateMap[p.id] || 0;
     if (Math.abs(net) < 5e-4 && !(batRate > 0)) return;   // as in renderSummaryTable
     const it = itemById[p.id]; if (!it) return;
-    rows.push({ name: it.name, iconFile: it.iconFile, fillIcon: it.fillIcon, rate: net, grossRate: p.rate || 0, batRate, sell: priceOf(p.id), ihr: priceOf(p.id) * net * 60, locked: !!p.locked });
+    rows.push({ name: it.name, iconFile: it.iconFile, fillIcon: it.fillIcon, rate: net, grossRate: p.rate || 0, batRate, sell: priceOf(p.id), ihr: summaryRowValueHr(p.id, net, ledger), locked: !!p.locked });
   });
   // Battery-only rows
   powerBatteries.forEach(pb => {
@@ -3109,11 +3155,9 @@ function saveSnapshot() {
   const name = prompt('Name this production snapshot:', 'Snapshot ' + new Date().toLocaleString());
   if (!name) return;
 
-  const outpostCost = parseFloat((document.getElementById('outpost-cost')?.value ?? outpostCostDefault).toString().replace(/,/g,'')) || 0;
-
   const rows      = snapshotRowsFromCurrent();
   const totalIhr  = rows.reduce((s, r) => s + r.ihr, 0);
-  const fixedCost = outpostCost;
+  const fixedCost = summaryMoney().billHr;   // what the outposts take
   const netHr     = totalIhr - fixedCost;
 
   const snap = {
@@ -3140,7 +3184,9 @@ function saveSnapshot() {
       defragSources,
       disabledRecipes: [...disabledRecipes],
       rawLimitSchemaVersion: RAW_LIMIT_SCHEMA_VERSION,
-      outpostCost,
+      outposts: outpostStateForSave(),
+      ...outpostOptionsForSave(),
+      outpostCost: outpostCostDefault,
     },
   };
   const snaps = loadSnapshots(); snaps.push(snap); saveSnapshots(snaps);
@@ -3152,7 +3198,7 @@ function saveSnapshot() {
 function loadSnapshot(id) {
   const snap = loadSnapshots().find(s => s.id === id);
   if (!snap || !snap.state) return;
-  if (!confirm(`Load "${snap.name}"?\nThis will replace your current setup (resources, facilities, production, batteries, outpost cost).`)) return;
+  if (!confirm(`Load "${snap.name}"?\nThis will replace your current setup (resources, facilities, production, batteries, outpost settings).`)) return;
 
   production     = remapRetiredPins(JSON.parse(JSON.stringify(snap.state.production || [])));
   rawLimits      = migrateRawLimits(
@@ -3178,13 +3224,11 @@ function loadSnapshot(id) {
   forgePureAreas = snap.state.forgePureAreas !== false;
   syncForgeEfficiency();
   setDisabledRecipes(snap.state.disabledRecipes);
+  // Snapshots from before outposts were modelled carry only the fixed
+  // outpost cost: they keep the current outpost profile and Model outposts.
+  if (snap.state.outposts) applyOutpostState(snap.state.outposts);
   if (snap.state.outpostCost != null) outpostCostDefault = snap.state.outpostCost;
-
-  // renderSummaryTable reads its outpost cost from the LIVE #outpost-cost
-  // input first, so the input — which survives across re-renders inside
-  // its container — must be updated before computeSummary runs.
-  const oc = document.getElementById('outpost-cost');
-  if (oc) oc.value = outpostCostDefault.toLocaleString('en', { maximumFractionDigits: 1 });
+  if (snap.state.outpostsOn != null) applyOutpostOptions(snap.state);
 
   tempPinnedId = null;
   _lastGraph = null;
@@ -3270,6 +3314,7 @@ function renderAll() {
   if (xrTog) xrTog.checked = xiraniteAsRaw;
   const dfTog = document.getElementById('defrag-toggle');
   if (dfTog) dfTog.checked = defragSources;
+  syncOutpostsToggle();
   const ceilTog = document.getElementById('round-facilities-toggle');
   if (ceilTog) ceilTog.checked = roundUpFacilities;
   renderResources();

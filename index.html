@@ -96,6 +96,7 @@
     <!-- The workspace is the app; these open as dialogs over it. -->
     <nav class="top-actions" aria-label="Settings and saved productions">
       <button type="button" class="top-btn" data-tab="prices" onclick="switchTab('prices')" aria-haspopup="dialog"><i data-lucide="coins"></i><span>Prices</span></button>
+      <button type="button" class="top-btn" id="outposts-btn" data-tab="outposts" onclick="switchTab('outposts')" aria-haspopup="dialog"><i data-lucide="store"></i><span>Outposts</span></button>
       <button type="button" class="top-btn" data-tab="recipes" onclick="switchTab('recipes')" aria-haspopup="dialog"><i data-lucide="book-open"></i><span>Recipes</span></button>
       <button type="button" class="top-btn" data-tab="saved" onclick="switchTab('saved')" aria-haspopup="dialog"><i data-lucide="bookmark"></i><span>Saved</span></button>
     </nav>
@@ -322,6 +323,41 @@
               </label>
             </span>
           </div>
+          <div class="prod-options-row prod-options-combined">
+            <span class="prod-option-control">
+              <span class="prod-option-label" title="Sell to the outposts as the game does: each pays from a reserve that fills over time and buys only its own goods, and the depot holds at most its cap of each item between selling trips (set in Outposts). Off: every product counts at its price and the outpost bill is a fixed number you enter.">Model outposts</span>
+              <label class="tog-wrap" onclick="event.stopPropagation()">
+                <input type="checkbox" class="tog-cb" id="outposts-toggle" aria-label="Model outposts" onchange="handleOutpostsToggle()">
+                <span class="tog-track"></span>
+              </label>
+            </span>
+          </div>
+          <div id="outpost-opts" class="outpost-opts">
+            <div class="prod-options-row prod-options-combined">
+              <span class="prod-option-control">
+                <span class="prod-option-label" title="No product sells to two outposts. Each outpost takes a single product where one can fill its reserve, and more only where it can't.">One item per outpost</span>
+                <label class="tog-wrap" onclick="event.stopPropagation()">
+                  <input type="checkbox" class="tog-cb" id="outpost-unique-toggle" aria-label="One item per outpost" onchange="handleOutpostUniqueToggle()">
+                  <span class="tog-track"></span>
+                </label>
+              </span>
+            </div>
+            <div class="prod-options-row prod-options-combined">
+              <span class="prod-option-control">
+                <span class="prod-option-label" title="Fill the outposts' reserves plus a margin of excess stock, as a share of what they pay, and use as little of the raw resource limits as that allows. Output past the margin earns nothing.">Minimum viable plan</span>
+                <label class="tog-wrap" onclick="event.stopPropagation()">
+                  <input type="checkbox" class="tog-cb" id="outpost-margin-toggle" aria-label="Minimum viable plan" onchange="handleOutpostMarginToggle()">
+                  <span class="tog-track"></span>
+                </label>
+              </span>
+              <span class="outpost-margin-field" id="outpost-margin-field" hidden>
+                <label class="prod-option-label" for="outpost-margin">Margin</label>
+                <input type="number" id="outpost-margin" class="num-input outpost-margin" min="0" step="any" inputmode="decimal"
+                  onchange="setOutpostMargin(this.value)" onkeydown="if (event.key === 'Enter') this.blur()">
+                <span class="prod-option-label">% of the bill</span>
+              </span>
+            </div>
+          </div>
         </div>
       </div>
 
@@ -460,6 +496,23 @@
     </main>
   </div>
 
+  <div id="page-outposts" class="page modal" role="dialog" aria-modal="true" aria-labelledby="outposts-title" onclick="if (event.target === this) switchTab('main')">
+    <main class="body-area standalone">
+      <div class="mat-page-head region-head region-line">
+        <span class="panel-title" id="outposts-title">Outposts</span>
+        <span class="page-head-hint">What the outposts pay for, and how often you sell</span>
+        <div class="price-actions">
+          <div class="region-toggle" role="group" aria-label="Region"></div>
+          <button id="outpost-reset-btn" class="btn-load-snapshot btn-quiet" onclick="resetOutpostSettings()" disabled>Reset to defaults</button>
+        </div>
+        <button type="button" class="modal-close" onclick="switchTab('main')" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body">
+        <div id="outpost-view" class="forge-plan outpost-view"></div>
+      </div>
+    </main>
+  </div>
+
   <div id="page-recipes" class="page modal" role="dialog" aria-modal="true" aria-labelledby="recipes-title" onclick="if (event.target === this) switchTab('main')">
     <main class="body-area standalone materials-area">
       <div class="mat-page-head">
@@ -533,6 +586,7 @@
 <script src="solver_pipeline.js?v=1.7.1"></script>
 <script src="usage_views.js?v=1.7.1"></script>
 <script src="forge_plan.js?v=1.7.1"></script>
+<script src="outposts.js?v=1.7.1"></script>
 <script>
 (async function () {
   const v = '?v=' + APP_BUILD;
