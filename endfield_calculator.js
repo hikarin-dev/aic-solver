@@ -296,13 +296,12 @@ const FORGE_OTHER_REGIONS = [65, 50, 50, 50];
 let forgeCoreArea = false;
 // Whole Xiragen: each built forge burns its full 6/min even when part-idle,
 // instead of fuel being pulse-width modulated down to the duty it runs.
-// Off by default (fuel is PWM'd), as is turning layout mode on
-// (handleForgeLayoutToggle). A link without fw still means on.
-let forgeWholeFuel = false;
+// On by default, as is turning layout mode on (handleForgeLayoutToggle).
+let forgeWholeFuel = true;
 // One item per area: the Forge Plan runs each area on one item at full feed
 // where it can, leaving one remainder per item (forge_plan.js). Display only:
-// production is the same either way. Off by default, like whole Xiragen.
-let forgePureAreas = false;
+// production is the same either way. On by default, like whole Xiragen.
+let forgePureAreas = true;
 function forgeLayoutsAvailable() {
   return !!window.FORGE_LAYOUTS?.layouts?.length && !!window.RECIPES_DB?.forgeArrays;
 }
@@ -1156,8 +1155,8 @@ async function loadState() {
   if (!localStorage.getItem(FORGE_LAYOUT_ON_KEY)) {
     localStorage.setItem(FORGE_LAYOUT_ON_KEY, '1');
     forgeLayoutMode = true;
-    forgeWholeFuel = false;
-    forgePureAreas = false;
+    forgeWholeFuel = true;
+    forgePureAreas = true;
     syncForgeEfficiency();
   }
 }
@@ -2246,10 +2245,10 @@ function _forgeSettingChanged() {
   renderAll();
   if (autoSolveOn()) runSolver(); else runSolver(false, true);
 }
-// Turning layout mode on starts its options at their defaults, off.
+// Turning layout mode on starts its options at their defaults, on.
 function handleForgeLayoutToggle() {
   forgeLayoutMode = !!document.getElementById('forge-layout-toggle')?.checked;
-  if (forgeLayoutMode) { forgeWholeFuel = false; forgePureAreas = false; }
+  if (forgeLayoutMode) { forgeWholeFuel = true; forgePureAreas = true; }
   renderForgeLayoutControls();
   _forgeSettingChanged();
 }
