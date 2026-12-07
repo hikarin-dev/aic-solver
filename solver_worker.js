@@ -44,6 +44,22 @@ function compileLP(model) {
   return `${opType === 'min' ? 'Minimize' : 'Maximize'}\n  obj: ${objTerms.length ? stripLeadingPlus(objTerms.join(' ')) : '0'}\nSubject To\n${constraintLines.join('\n')}${generals}\nEnd\n`;
 }
 
+// HiGHS 1.15.1 now and then fails a MIP with "HiGHS error -1" on one search
+// path (seen on a forge copy pick: four regions, any small change to the
+// model and it solves). Another random seed, then no presolve, solves the
+// same model; the first error is the one reported if all of them fail.
+const HIGHS_RETRIES = [{ random_seed: 7 }, { presolve: 'off' }];
+function solveWithRetry(highs, lpText, options) {
+  try {
+    return options ? highs.solve(lpText, options) : highs.solve(lpText);
+  } catch (error) {
+    for (const extra of HIGHS_RETRIES) {
+      try { return highs.solve(lpText, { ...(options || {}), ...extra }); } catch { /* next retry */ }
+    }
+    throw error;
+  }
+}
+
 self.onmessage = async event => {
   const { id, model, lp, options } = event.data || {};
   try {
@@ -53,7 +69,7 @@ self.onmessage = async event => {
     const compileMs = performance.now() - compileStarted;
     const solveStarted = performance.now();
     const solveOptions = options || model?.options || null;
-    const solution = solveOptions ? highs.solve(lpText, solveOptions) : highs.solve(lpText);
+    const solution = solveWithRetry(highs, lpText, solveOptions);
     self.postMessage({
       id,
       solution,

@@ -223,7 +223,19 @@ function solveLP(model) {
   // model.options (e.g. { time_limit: 0.15 }) is forwarded to HiGHS verbatim.
   // A MILP time limit lets the packer return its best-found integer solution
   // promptly rather than spending seconds proving optimality on every frame.
-  const text = model.options ? _highs.solve(compileLP(model), model.options) : _highs.solve(compileLP(model));
+  const lp = compileLP(model);
+  let text;
+  try {
+    text = model.options ? _highs.solve(lp, model.options) : _highs.solve(lp);
+  } catch (error) {
+    // Same retries as solver_worker.js: HiGHS 1.15.1 now and then fails a
+    // MIP with "HiGHS error -1" on one search path that another random seed,
+    // or no presolve, gets past.
+    for (const extra of [{ random_seed: 7 }, { presolve: 'off' }]) {
+      try { text = _highs.solve(lp, { ...(model.options || {}), ...extra }); break; } catch { /* next retry */ }
+    }
+    if (!text) throw error;
+  }
   return _flattenHighsSolution(text);
 }
 
@@ -245,57 +257,74 @@ function _flattenHighsSolution(text) {
 // LPs run in a dedicated worker so dragging, model serialisation, max-bound
 // helpers and Meta candidate scans do not monopolise the UI thread.
 // Synchronous solveLP remains a compatibility fallback for blocked workers.
-let _lpWorker = null;
+// A small pool: HiGHS in WASM is single-threaded, so solves issued together
+// (the per-item max rates, the Metastorage candidates) run side by side, one
+// per worker. All workers start with the first solve, so each has HiGHS
+// loaded before a batch needs it; a solve goes to the first idle worker,
+// else the least loaded.
+const LP_POOL_SIZE = Math.max(1, Math.min(4, ((typeof navigator !== 'undefined' && navigator.hardwareConcurrency) || 2) - 1));
+const _lpWorkers = [];   // { worker, pending: Map id → { resolve, reject, started } }
 let _lpWorkerDisabled = false;
 let _lpWorkerRequestId = 0;
-const _lpWorkerPending = new Map();
 let _lastLPWorkerStats = { compileMs: 0, solveMs: 0, roundTripMs: 0, lpBytes: 0 };
 
+function _startLPWorker() {
+  const slot = { worker: new Worker('solver_worker.js?v=' + (window.APP_BUILD || '')), pending: new Map() };
+  slot.worker.onmessage = event => {
+    const { id, solution, error, compileMs, solveMs, lpBytes } = event.data || {};
+    const pending = slot.pending.get(id);
+    if (!pending) return;
+    slot.pending.delete(id);
+    if (error) pending.reject(new Error(error));
+    else {
+      _lastLPWorkerStats = {
+        compileMs: Number(compileMs) || 0,
+        solveMs: Number(solveMs) || 0,
+        roundTripMs: performance.now() - pending.started,
+        lpBytes: Number(lpBytes) || 0,
+      };
+      pending.resolve(_flattenHighsSolution(solution));
+    }
+  };
+  slot.worker.onerror = event => {
+    // A worker that fails (blocked CDN import, crash) takes the pool down:
+    // its solves fall back to the main thread, and so do later ones.
+    const error = new Error(event.message || 'LP worker failed');
+    _lpWorkers.forEach(s => {
+      s.pending.forEach(pending => pending.reject(error));
+      s.pending.clear();
+      s.worker.terminate();
+    });
+    _lpWorkers.length = 0;
+    _lpWorkerDisabled = true;
+  };
+  _lpWorkers.push(slot);
+  return slot;
+}
+
 function _getLPWorker() {
-  if (_lpWorker || _lpWorkerDisabled || typeof Worker === 'undefined') return _lpWorker;
+  if (_lpWorkerDisabled || typeof Worker === 'undefined') return null;
   try {
-    _lpWorker = new Worker('solver_worker.js?v=' + (window.APP_BUILD || ''));
-    _lpWorker.onmessage = event => {
-      const { id, solution, error, compileMs, solveMs, lpBytes } = event.data || {};
-      const pending = _lpWorkerPending.get(id);
-      if (!pending) return;
-      _lpWorkerPending.delete(id);
-      if (error) pending.reject(new Error(error));
-      else {
-        _lastLPWorkerStats = {
-          compileMs: Number(compileMs) || 0,
-          solveMs: Number(solveMs) || 0,
-          roundTripMs: performance.now() - pending.started,
-          lpBytes: Number(lpBytes) || 0,
-        };
-        pending.resolve(_flattenHighsSolution(solution));
-      }
-    };
-    _lpWorker.onerror = event => {
-      const error = new Error(event.message || 'LP worker failed');
-      _lpWorkerPending.forEach(pending => pending.reject(error));
-      _lpWorkerPending.clear();
-      _lpWorker?.terminate();
-      _lpWorker = null;
-      _lpWorkerDisabled = true;
-    };
+    while (_lpWorkers.length < LP_POOL_SIZE) _startLPWorker();
+    const idle = _lpWorkers.find(s => !s.pending.size);
+    if (idle) return idle;
+    return _lpWorkers.reduce((a, b) => (b.pending.size < a.pending.size ? b : a));
   } catch (error) {
     _lpWorkerDisabled = true;
-    _lpWorker = null;
+    return null;
   }
-  return _lpWorker;
 }
 
 async function solveLPAsync(model) {
-  const worker = _getLPWorker();
-  if (!worker) return solveLP(model);
+  const slot = _getLPWorker();
+  if (!slot) return solveLP(model);
   const id = ++_lpWorkerRequestId;
   try {
     return await new Promise((resolve, reject) => {
-      _lpWorkerPending.set(id, { resolve, reject, started: performance.now() });
+      slot.pending.set(id, { resolve, reject, started: performance.now() });
       // Structured cloning is substantially cheaper than constructing the LP
       // text here, and lets the worker own both serialisation and HiGHS.
-      worker.postMessage({ id, model });
+      slot.worker.postMessage({ id, model });
     });
   } catch (error) {
     // Preserve functionality in browsers that block workers/CDN imports.
@@ -781,7 +810,8 @@ function _addGasSustainConstraints(constraints, variables, generals, recipeList)
      fuel    Xiragen = consumeRate · forges_k · u_k   (PWM: fuel only the duty)
      areas   Σ_a c_k,t,a / rate(a,t) ≤ count_k,t · u_k   per tier t
      types   Σ forge recipes of type a ≤ Σ_k,t c_k,t,a
-     space   Σ_k regionShare_k · n_k ≤ forge regions
+     space   copies packed into the regions (_addForgeRegionRows, checked by
+             the packer; one copy per region as the fallback)
 
    rate(a,t) = rollsPerArea · chance: L and T take one projection per tier
    (20/40/60/100 %), an E-Array takes an L plus a T per tier (40/80 %), so
@@ -808,6 +838,341 @@ function forgePureOn() {
 function forgeLayoutModeOn() {
   return typeof forgeLayoutMode !== 'undefined' && !!forgeLayoutMode
     && !!window.FORGE_LAYOUTS?.layouts?.length && !!window.RECIPES_DB?.forgeArrays;
+}
+
+// Lattice cells a side that a region `tiles` wide holds: 5-tile areas 9
+// tiles apart, so 50 → 6 (exactly), 65 → 7, 80 → 9.
+function forgeRegionCells(tiles) {
+  const { pitch = 9, size = 5 } = window.FORGE_LAYOUTS?.lattice || {};
+  return Math.floor((tiles + pitch - size) / pitch);
+}
+
+// A layout's footprint: the bounding box, in lattice cells, of its areas and
+// forges inside the region it was solved for (forges on the ring outside do
+// not count). The catalog's regionShare is this box over the 7 × 7 cells.
+// `span` is its longer side: the layout fits a region of at least that many
+// cells a side.
+const _forgeBoxes = new WeakMap();
+function forgeLayoutBox(lay) {
+  if (_forgeBoxes.has(lay)) return _forgeBoxes.get(lay);
+  const inner = lay.innerCells || window.FORGE_LAYOUTS?.lattice?.innerCells || 7;
+  const cells = [...lay.areas, ...lay.forgeList].filter(([x, y]) => x >= 0 && y >= 0 && x < inner && y < inner);
+  const xs = cells.map(c => c[0]), ys = cells.map(c => c[1]);
+  const box = { x0: Math.min(...xs), y0: Math.min(...ys), x1: Math.max(...xs), y1: Math.max(...ys) };
+  box.span = Math.max(box.x1 - box.x0, box.y1 - box.y0) + 1;
+  _forgeBoxes.set(lay, box);
+  return box;
+}
+
+/* One copy per region: the fallback region rule, for when the packing-aware
+   copies (_addForgeRegionRows) do not pack after all. Region sizes nest (a
+   layout fitting a 50 fits a 65), so copies one to a region fit exactly
+   when, for each size s with s' the next smaller one, the copies too big
+   for s' are no more than the regions of size s or larger:
+
+     Σ_{k: span_k > s'} n_k ≤ #regions ≥ s                               */
+function _forgeRegionRows() {
+  const sizes = typeof forgeRegionSizes === 'function' ? forgeRegionSizes() : [65];
+  const cells = sizes.map(forgeRegionCells);
+  const distinct = [...new Set(cells)].sort((a, b) => b - a);
+  return distinct.map((s, i) => ({
+    name: `fz_region_${s}`, cells: s, below: distinct[i + 1] || 0,
+    max: cells.filter(c => c >= s).length,
+  }));
+}
+
+/* Packing layouts into a region, cell by cell, so a small build sits in the
+   corner of a long diagonal instead of taking a region of its own.
+
+   On the lattice a layout occupies its area cells (inside the region) and its
+   forge cells (inside, or on the ring just outside it), and each pole
+   projects onto the cell next to its forge. Two layouts fit together when
+   they share no cell and neither projects onto a cell of the other (it
+   would stack on a foreign area, or hit a forge). Layouts may turn and
+   mirror. Cells are bits of a 4-word mask over the region and its ring
+   ((N + 2)² ≤ 121 cells), so a fit test is a few ANDs. */
+const _FORGE_DIRS = { N: [0, -1], S: [0, 1], E: [1, 0], W: [-1, 0] };
+const _FORGE_DIR_OF = Object.fromEntries(Object.entries(_FORGE_DIRS).map(([d, v]) => [v.join(','), d]));
+// The 8 turns and mirrors of the square, applied to a point or direction.
+function forgeSym([x, y], s) {
+  for (let i = 0; i < s % 4; i++) [x, y] = [-y, x];
+  return s >= 4 ? [-x, y] : [x, y];
+}
+function forgeSymDir(d, s) {
+  return _FORGE_DIR_OF[forgeSym(_FORGE_DIRS[d], s).map(v => v || 0).join(',')];
+}
+
+function _forgeMask(cells, N) {
+  const W = N + 2, m = new Uint32Array(4);
+  cells.forEach(([x, y]) => {
+    if (x < -1 || y < -1 || x > N || y > N) return;   // projects off the ring: hits nothing
+    const i = (y + 1) * W + (x + 1);
+    m[i >> 5] |= 1 << (i & 31);
+  });
+  return m;
+}
+const _forgeHit = (a, b) => (a[0] & b[0]) | (a[1] & b[1]) | (a[2] & b[2]) | (a[3] & b[3]);
+const _forgeOr = (a, b) => Uint32Array.of(a[0] | b[0], a[1] | b[1], a[2] | b[2], a[3] | b[3]);
+
+// Every placement of `lay` in an N × N region: { s, dx, dy, cells, occ, prj,
+// inner }: the cells it occupies (as [x, y] and as a mask), the cells it
+// projects onto, and how many of its cells lie inside the region (forges on
+// the ring do not take region space).
+const _forgePlacements = new Map();
+function _forgeLayoutPlacements(lay, N) {
+  const key = lay.id + '@' + N;
+  if (_forgePlacements.has(key)) return _forgePlacements.get(key);
+  const out = [], seen = new Set();
+  for (let s = 0; s < 8; s++) {
+    const A = lay.areas.map(a => forgeSym(a, s));
+    const F = lay.forgeList.map(f => forgeSym(f, s));
+    const P = lay.poles.map(([x, y, d]) => {
+      const [px, py] = forgeSym([x, y], s), [ux, uy] = forgeSym(_FORGE_DIRS[d], s);
+      return [px + ux, py + uy];
+    });
+    const xs = A.map(a => a[0]), ys = A.map(a => a[1]);
+    for (let dx = -Math.min(...xs); dx < N - Math.max(...xs); dx++) {
+      for (let dy = -Math.min(...ys); dy < N - Math.max(...ys); dy++) {
+        const cells = [...A, ...F].map(([x, y]) => [x + dx, y + dy]);
+        if (cells.some(([x, y]) => x < -1 || y < -1 || x > N || y > N)) continue;
+        const sig = cells.map(c => c.join(',')).sort().join(' ');
+        if (seen.has(sig)) continue;
+        seen.add(sig);
+        out.push({
+          s, dx, dy, cells,
+          occ: _forgeMask(cells, N),
+          prj: _forgeMask(P.map(([x, y]) => [x + dx, y + dy]), N),
+          inner: cells.filter(([x, y]) => x >= 0 && y >= 0 && x < N && y < N).length,
+        });
+      }
+    }
+  }
+  _forgePlacements.set(key, out);
+  return out;
+}
+
+// A placement for each of `lays` together in one N × N region, or null. The
+// search is capped at `budget` placements tried; past it the set counts as
+// not fitting, which only ever leaves space unused.
+function forgePackRegion(lays, N, budget = 200000) {
+  const size = lay => lay.areas.length + lay.forgeList.length;
+  // Biggest first; copies of one layout side by side, so each takes a later
+  // placement than the one before it (no permutations of identical copies).
+  const order = lays.map((lay, i) => ({ lay, i }))
+    .sort((a, b) => size(b.lay) - size(a.lay) || (a.lay.id < b.lay.id ? -1 : a.lay.id > b.lay.id ? 1 : 0));
+  const placed = new Array(lays.length), at = new Array(lays.length);
+  let nodes = 0;
+  const go = (k, occ, prj) => {
+    if (k === order.length) return true;
+    const list = _forgeLayoutPlacements(order[k].lay, N);
+    const from = k > 0 && order[k - 1].lay === order[k].lay ? at[k - 1] + 1 : 0;
+    for (let j = from; j < list.length; j++) {
+      if (++nodes > budget) return false;
+      const p = list[j];
+      if (_forgeHit(p.occ, occ) || _forgeHit(p.occ, prj) || _forgeHit(p.prj, occ)) continue;
+      placed[order[k].i] = p;
+      at[k] = j;
+      if (go(k + 1, _forgeOr(occ, p.occ), _forgeOr(prj, p.prj))) return true;
+    }
+    return false;
+  };
+  return go(0, new Uint32Array(4), new Uint32Array(4)) ? placed : null;
+}
+
+/* What the solver needs to know of an N × N region, per layout: whether it
+   fits at all, the fewest region cells it can take, how many copies fit
+   side by side, and which pairs of layouts cannot share the region. All
+   found with the packer, once per region size and layout set. */
+const _forgeRegionInfos = new Map();
+function _forgeRegionInfo(lays, N) {
+  const key = N + ':' + lays.map(l => l.id).join(',');
+  if (_forgeRegionInfos.has(key)) return _forgeRegionInfos.get(key);
+  const fits = lays.filter(lay => _forgeLayoutPlacements(lay, N).length);
+  const cells = new Map(), alone = new Map(), clash = new Set();
+  fits.forEach(lay => {
+    const least = Math.min(..._forgeLayoutPlacements(lay, N).map(p => p.inner));
+    cells.set(lay.id, least);
+    let n = 1;
+    const most = Math.min(FORGE_REGION_COPIES_MAX, Math.floor(N * N / Math.max(1, least)));
+    while (n < most && forgePackRegion(Array(n + 1).fill(lay), N)) n++;
+    alone.set(lay.id, n);
+  });
+  for (let i = 0; i < fits.length; i++) {
+    for (let j = i + 1; j < fits.length; j++) {
+      if (!forgePackRegion([fits[i], fits[j]], N, 2e6)) clash.add(fits[i].id + '|' + fits[j].id);
+    }
+  }
+  const info = { fits: new Set(fits.map(l => l.id)), cells, alone, clash };
+  _forgeRegionInfos.set(key, info);
+  return info;
+}
+// Copies of one layout a region is asked to hold at most: past a few, the
+// search for them gets slow and the plans never want them.
+const FORGE_REGION_COPIES_MAX = 6;
+
+// Pack copies (`lays`, one layout per copy) into regions `sizes` (tiles),
+// in as few regions as will do, the smallest such set first (so the core
+// only when the others are not enough). Within a set: biggest copy first,
+// each into a region already in use where it still fits beside the others,
+// else a fresh one; when a copy has nowhere to go the search backs up and
+// tries the earlier copies elsewhere. Returns [{ tiles, cells, members:
+// [copy index], places }] for the regions in use, or null when the copies do
+// not pack (or each search ran past `budget` region checks). `fewest: false`
+// only asks whether they pack at all: one search over every region.
+function forgePackCopies(lays, sizes, { budget = 200, fewest = true } = {}) {
+  if (!lays.length) return [];
+  if (!fewest) return _forgePackInto(lays, sizes, budget, new Map());
+  const all = [...sizes].sort((a, b) => a - b);
+  const sets = new Map();
+  for (let mask = 1; mask < 1 << all.length; mask++) {
+    const set = all.filter((_, i) => mask & (1 << i));
+    sets.set(set.join(','), set);
+  }
+  const area = set => set.reduce((s, t) => s + t * t, 0);
+  const memo = new Map();
+  for (const set of [...sets.values()].sort((a, b) => a.length - b.length || area(a) - area(b))) {
+    const packed = _forgePackInto(lays, set, budget, memo);
+    if (packed) return packed;
+  }
+  return null;
+}
+
+function _forgePackInto(lays, sizes, budget, memo) {
+  const regions = sizes.map(tiles => ({ tiles, cells: forgeRegionCells(tiles) }))
+    .sort((a, b) => a.cells - b.cells);
+  const size = lay => lay.areas.length + lay.forgeList.length;
+  const byId = (a, b) => (lays[a].id < lays[b].id ? -1 : lays[a].id > lays[b].id ? 1 : 0);
+  const order = lays.map((_, i) => i).sort((a, b) =>
+    forgeLayoutBox(lays[b]).span - forgeLayoutBox(lays[a]).span || size(lays[b]) - size(lays[a]) || byId(a, b));
+  const content = regions.map(() => []);
+  let checks = 0, over = false;
+  // Placements of `members` together in region `ri`, aligned to them, or null.
+  const pack = (ri, members) => {
+    const sorted = [...members].sort(byId);
+    const key = regions[ri].cells + ':' + sorted.map(i => lays[i].id).join(',');
+    if (!memo.has(key)) {
+      if (++checks > budget) { over = true; return null; }
+      memo.set(key, forgePackRegion(sorted.map(i => lays[i]), regions[ri].cells));
+    }
+    const places = memo.get(key);
+    return places && members.map(i => places[sorted.indexOf(i)]);
+  };
+  const go = j => {
+    if (j === order.length) return true;
+    const c = order[j], seen = new Set();
+    const tries = regions.map((_, ri) => ri)
+      .sort((a, b) => (content[b].length > 0) - (content[a].length > 0) || regions[a].cells - regions[b].cells);
+    for (const ri of tries) {
+      // Regions of one size holding the same copies are interchangeable.
+      const sig = regions[ri].cells + ':' + content[ri].map(i => lays[i].id).sort().join(',');
+      if (seen.has(sig)) continue;
+      seen.add(sig);
+      if (!pack(ri, [...content[ri], c])) { if (over) return false; continue; }
+      content[ri].push(c);
+      if (go(j + 1)) return true;
+      content[ri].pop();
+      if (over) return false;
+    }
+    return false;
+  };
+  if (!go(0)) return null;
+  return regions.map((r, ri) => ({ ...r, members: content[ri], places: content[ri].length ? pack(ri, content[ri]) : null }))
+    .filter(r => r.members.length)
+    .sort((a, b) => b.cells - a.cells);
+}
+
+/* Spread a region's packed copies apart. The packer stops at the first
+   placement that fits, which crowds the copies into one corner and leaves
+   the rest of the region bare. Here each copy in turn moves to the placement,
+   among those still fitting beside the others, that is farthest from them:
+   the largest gap to its nearest neighbour first, then the largest total
+   gap (gap: empty cells between two copies' nearest cells, along the
+   wider axis). A move never narrows the smallest gap in the region, so a few
+   rounds settle. Display only: which copies share a region is unchanged.
+   Returns the new placements, aligned to `lays`. */
+function forgeSpreadRegion(lays, N, places, rounds = 8) {
+  if (lays.length < 2) return places;
+  const placed = [...places];
+  const gap = (p, q) => {
+    let d = Infinity;
+    for (const [ax, ay] of p.cells) {
+      for (const [bx, by] of q.cells) {
+        const c = Math.max(Math.abs(ax - bx), Math.abs(ay - by));
+        if (c < d) d = c;
+      }
+    }
+    return d - 1;
+  };
+  const score = (i, p) => {
+    let min = Infinity, sum = 0;
+    placed.forEach((q, j) => {
+      if (j === i) return;
+      const g = gap(p, q);
+      if (g < min) min = g;
+      sum += g;
+    });
+    return [min, sum];
+  };
+  const better = (a, b) => a[0] > b[0] || (a[0] === b[0] && a[1] > b[1]);
+  for (let round = 0; round < rounds; round++) {
+    let moved = false;
+    placed.forEach((cur, i) => {
+      let occ = new Uint32Array(4), prj = new Uint32Array(4);
+      placed.forEach((q, j) => { if (j !== i) { occ = _forgeOr(occ, q.occ); prj = _forgeOr(prj, q.prj); } });
+      let best = cur, bestScore = score(i, cur);
+      for (const p of _forgeLayoutPlacements(lays[i], N)) {
+        if (p === cur || _forgeHit(p.occ, occ) || _forgeHit(p.occ, prj) || _forgeHit(p.prj, occ)) continue;
+        const s = score(i, p);
+        if (better(s, bestScore)) { best = p; bestScore = s; }
+      }
+      if (best !== cur) { placed[i] = best; moved = true; }
+    });
+    if (!moved) break;
+  }
+  return placed;
+}
+
+// Do whole copies (Map catalog index → copies) pack into the regions?
+function _forgeCopiesPack(copies) {
+  const all = window.FORGE_LAYOUTS?.layouts || [];
+  const lays = [...copies].flatMap(([k, n]) => Array(Math.max(0, Math.round(n))).fill(all[k]));
+  if (!lays.length) return true;
+  return !!forgePackCopies(lays, typeof forgeRegionSizes === 'function' ? forgeRegionSizes() : [65], { fewest: false });
+}
+
+// Pack a plan's copies into its regions (forgePackCopies). Returns [{ tiles,
+// cells, items: [{ entry, copy, place }] }] for the regions in use, and
+// records each copy's region on entry.regionTiles. On a read-only solve,
+// which has no region rows, the copies may not pack: then each that fits a
+// region alone still gets one where one is left, and the rest get null.
+function forgePackPlan(entries, sizes) {
+  const copies = entries.flatMap(entry => Array.from({ length: entry.copies }, (_, copy) => ({ entry, copy })));
+  const lays = copies.map(c => c.entry.layout);
+  const packed = forgePackCopies(lays, sizes);
+  let used;
+  if (packed) {
+    used = packed.map(r => {
+      const places = forgeSpreadRegion(r.members.map(i => lays[i]), r.cells, r.places);
+      return { tiles: r.tiles, cells: r.cells, items: r.members.map((i, j) => ({ ...copies[i], place: places[j] })) };
+    });
+  } else {
+    const free = sizes.map(tiles => ({ tiles, cells: forgeRegionCells(tiles) })).sort((a, b) => a.cells - b.cells);
+    used = [];
+    copies.forEach(c => {
+      const i = free.findIndex(r => _forgeLayoutPlacements(c.entry.layout, r.cells).length);
+      if (i < 0) return;
+      const r = free.splice(i, 1)[0];
+      used.push({ ...r, items: [{ ...c, place: _forgeLayoutPlacements(c.entry.layout, r.cells)[0] }] });
+    });
+    used.sort((a, b) => b.cells - a.cells);
+  }
+  const at = new Map();
+  used.forEach(r => r.items.forEach(it => at.set(it.entry, [...(at.get(it.entry) || []), r.tiles])));
+  entries.forEach(entry => {
+    const tiles = at.get(entry) || [];
+    entry.regionTiles = [...tiles, ...Array(entry.copies - tiles.length).fill(null)];
+  });
+  return used;
 }
 
 // Items/min one area converts as array type `info` with `proj` projections
@@ -845,8 +1210,9 @@ function _addForgeLayoutBlock(constraints, variables, generals, recipeList, { pi
     });
   });
   const bal = `bal_${fuelItem}`, ub = `ub_net_${fuelItem}`;
-  if (!pinAll) constraints.fz_region = { max: Math.max(0, Number(forgeRegions) || 0) };
-  const desc = { rolls, fuelItem, fuelRate, facilities, types, byType, layouts: [] };
+  const sizes = typeof forgeRegionSizes === 'function' ? forgeRegionSizes() : [65];
+  const maxCells = Math.max(0, ...sizes.map(forgeRegionCells));
+  const desc ={ rolls, fuelItem, fuelRate, facilities, types, byType, layouts: [] };
   // Single-forge layouts never beat Bipolar ones on items per Xiragen or per
   // region, so they only matter when Bipolars are capped. Leaving them out
   // otherwise halves the integer search.
@@ -855,15 +1221,18 @@ function _addForgeLayoutBlock(constraints, variables, generals, recipeList, { pi
     const fid = facilities[lay.kind];
     if (!fid) return;
     if (lay.kind === 'single' && !bipolarCapped) return;
+    const span = forgeLayoutBox(lay).span;
+    if (span > maxCells) return;                            // fits no region in use
     const n = `fz_n_${k}`, u = `fz_u_${k}`, link = `fz_link_${k}`;
     generals.push(n);
     constraints[link] = { max: 0 };                         // u_k − n_k ≤ 0
-    variables[n] = { [link]: -1, facc: lay.forges, power: lay.forges * (facilityTypeById[fid]?.power || 0) };
+    // forgeAreas: the arrays a copy builds, the copy pick's tie-break
+    // (its second stage); forgeSpan: its footprint's side, for the one-
+    // copy-per-region fallback. No row or objective reads either.
+    variables[n] = { [link]: -1, facc: lay.forges, power: lay.forges * (facilityTypeById[fid]?.power || 0),
+      forgeAreas: lay.areas.length, forgeSpan: span };
     variables[u] = { [link]: 1 };
-    if (!pinAll) {
-      variables[n].fz_region = lay.regionShare;
-      if (constraints[`fac_${fid}`]) variables[n][`fac_${fid}`] = lay.forges;
-    }
+    if (!pinAll && constraints[`fac_${fid}`]) variables[n][`fac_${fid}`] = lay.forges;
     // PWM (default): fuel follows the duty. Whole Xiragen: every built forge
     // burns its full consumeRate, so fuel follows the copies.
     const fuel = fuelRate * lay.forges;
@@ -891,10 +1260,104 @@ function _addForgeLayoutBlock(constraints, variables, generals, recipeList, { pi
     desc.layouts.push({ k, lay, fid, n, u, tiers, fuel });
   });
   if (!pinAll) {
+    _addForgeRegionRows(desc, constraints, variables, generals, sizes);
     if (forgePureOn()) _addForgePurity(desc, constraints, variables, generals, recipeList, arrays, rolls);
     else _addForgeTypeAreas(desc, constraints, variables, generals);
   }
   return desc;
+}
+
+/* Region space, packing-aware. Each copy goes to a region r (the 80 × 80
+   core, the 65 × 65, the 50 × 50s: forgeRegionSizes), several to a region
+   where they fit together. With N_r cells a side:
+
+     x_k,r ∈ ℤ≥0    copies of k in r          n_k ≤ Σ_r x_k,r
+     y_k,r ∈ {0,1}  k used in r               x_k,r ≤ most_k,N · y_k,r
+     cells                                    Σ_k cells_k,N · x_k,r ≤ N²
+     pairs          a, b never fit together   y_a,r + y_b,r ≤ 1
+
+   most (copies of k that fit side by side), cells (the fewest region cells
+   a copy takes) and the pairs come from the packer (_forgeRegionInfo). The
+   rows are necessary, not sufficient (three layouts can fit pairwise but not
+   all together), so whole copies are checked with the packer
+   (_forgeCopiesPack) and, if they miss, the solve falls back to one copy per
+   region (_forgeOneCopyPerRegion), which always packs. */
+function _addForgeRegionRows(desc, constraints, variables, generals, sizes) {
+  const lays = desc.layouts.map(L => L.lay);
+  desc.layouts.forEach(L => {
+    constraints[`fz_rl_${L.k}`] = { max: 0 };
+    variables[L.n][`fz_rl_${L.k}`] = 1;
+  });
+  sizes.forEach((tiles, r) => {
+    const N = forgeRegionCells(tiles);
+    const info = _forgeRegionInfo(lays, N);
+    const here = desc.layouts.filter(L => info.fits.has(L.lay.id));
+    const cap = `fz_rc_${r}`;
+    constraints[cap] = { max: N * N };
+    // Regions of one size are interchangeable: fill them in order.
+    const order = r > 0 && sizes[r - 1] === tiles ? `fz_rs_${r}` : null;
+    if (order) constraints[order] = { max: 0 };
+    here.forEach(L => {
+      const x = `fz_x_${L.k}_${r}`, y = `fz_y_${L.k}_${r}`;
+      const most = `fz_rm_${L.k}_${r}`, one = `fz_ro_${L.k}_${r}`;
+      const cells = info.cells.get(L.lay.id);
+      constraints[most] = { max: 0 };
+      constraints[one] = { max: 1 };
+      variables[x] = { [`fz_rl_${L.k}`]: -1, [cap]: cells, [most]: 1 };
+      variables[y] = { [most]: -info.alone.get(L.lay.id), [one]: 1 };
+      if (order) {
+        variables[x][order] = cells;
+        variables[`fz_x_${L.k}_${r - 1}`][order] = -cells;
+      }
+      generals.push(x, y);
+    });
+    here.forEach((A, i) => here.slice(i + 1).forEach(B => {
+      if (!info.clash.has(A.lay.id + '|' + B.lay.id) && !info.clash.has(B.lay.id + '|' + A.lay.id)) return;
+      const row = `fz_rx_${A.k}_${B.k}_${r}`;
+      constraints[row] = { max: 1 };
+      variables[`fz_y_${A.k}_${r}`][row] = 1;
+      variables[`fz_y_${B.k}_${r}`][row] = 1;
+    }));
+  });
+}
+// The rows and variables above. (fz_region_*, the fallback's, are not.)
+const _forgePackRow = row => /^fz_r[a-z]_/.test(row);
+const _forgeRegionVar = name => /^fz_[xy]_/.test(name);
+// Integers of the copy choice: copies, and their regions.
+const _forgeCopyInt = name => /^fz_[nxy]_/.test(name);
+const _forgePacking = model => Object.keys(model.constraints).some(_forgePackRow);
+
+// The model without its packing rows: region space unchecked.
+function _forgeNoRegions(model) {
+  const constraints = {}, variables = {};
+  Object.entries(model.constraints).forEach(([row, bound]) => { if (!_forgePackRow(row)) constraints[row] = bound; });
+  Object.entries(model.variables).forEach(([name, coefs]) => {
+    if (_forgeRegionVar(name)) return;
+    if (!name.startsWith('fz_n_')) { variables[name] = coefs; return; }
+    variables[name] = Object.fromEntries(Object.entries(coefs).filter(([row]) => !_forgePackRow(row)));
+  });
+  return { ...model, constraints, variables, generals: (model.generals || []).filter(g => !_forgeRegionVar(g)) };
+}
+
+// The model with one copy per region (_forgeRegionRows) in place of the
+// packing rows: fewer plans, but every one of them packs.
+function _forgeOneCopyPerRegion(model) {
+  const constraints = {}, variables = {};
+  Object.entries(model.constraints).forEach(([row, bound]) => { if (!_forgePackRow(row)) constraints[row] = bound; });
+  const rows = _forgeRegionRows();
+  Object.entries(model.variables).forEach(([name, coefs]) => {
+    if (_forgeRegionVar(name)) return;
+    if (!name.startsWith('fz_n_')) { variables[name] = coefs; return; }
+    const v = {};
+    Object.entries(coefs).forEach(([row, coef]) => { if (!_forgePackRow(row)) v[row] = coef; });
+    rows.forEach(r => {
+      if (!(coefs.forgeSpan > r.below)) return;
+      constraints[r.name] ||= { max: r.max };
+      v[r.name] = 1;
+    });
+    variables[name] = v;
+  });
+  return { ...model, constraints, variables, generals: (model.generals || []).filter(g => !_forgeRegionVar(g)) };
 }
 
 // Areas of each projection count across the layouts, and the conversion
@@ -1005,7 +1468,7 @@ function _applyForgePlan(desc, result, recipeList) {
   const num = name => Math.max(0, Number(result[name]) || 0);
   const plan = {
     facilities: desc.facilities, fuelItem: desc.fuelItem, rolls: desc.rolls, fuelPerForge: desc.fuelRate,
-    regions: Math.max(0, Number(forgeRegions) || 0), regionsUsed: 0,
+    regions: typeof forgeRegionSizes === 'function' ? forgeRegionSizes() : [], regionsUsed: 0,
     forges: { bipolar: 0, single: 0 }, dutyForges: { bipolar: 0, single: 0 },
     fuel: 0, converted: 0, byType: {}, layouts: [],
     copiesByK: new Map(),   // catalog index → copies, reused by drag frames
@@ -1045,12 +1508,13 @@ function _applyForgePlan(desc, result, recipeList) {
     plan.forges[L.lay.kind] += L.lay.forges * copies;
     plan.dutyForges[L.lay.kind] += L.lay.forges * u;
     plan.fuel += fuel;
-    plan.regionsUsed += L.lay.regionShare * copies;
     plan.layouts.push({
       id: L.lay.id, name: L.lay.name, kind: L.lay.kind, forges: L.lay.forges,
-      copies, duty: u / copies, fuel, regionShare: L.lay.regionShare, tiers, layout: L.lay,
+      copies, duty: u / copies, fuel, tiers, layout: L.lay,
+      regionTiles: [],   // per copy, the region it takes (_forgeAssignRegions)
     });
   });
+  _forgeAssignRegions(plan);
   desc.types.forEach(id => {
     const ris = desc.byType.get(id);
     const units = ris.reduce((s, ri) => s + num(`x_${ri}`), 0);
@@ -1062,6 +1526,14 @@ function _applyForgePlan(desc, result, recipeList) {
     });
   });
   _lastForgePlan = plan;
+}
+
+// Which region each built copy takes, for the plan view (forgePackPlan):
+// copies share a region where they fit together. A copy left over (null)
+// only shows on a read-only solve, which skips the region rows.
+function _forgeAssignRegions(plan) {
+  plan.packed = forgePackPlan(plan.layouts, plan.regions);
+  plan.regionsUsed = plan.packed.length;
 }
 
 // solveItemMax: mini-LP that maximises net production of a single item.
@@ -1169,9 +1641,40 @@ function solveItemMax(targetId, graph) {
   return model ? _itemMaxFromResult(solveLP(model)) : null;
 }
 
+// Memoised by the model itself, so it holds across invalidateMaxCache():
+// that clears on any settings change, but most changes leave most items'
+// models as they were (toggling a setting back, a limit the item never
+// reaches through, a region count its forges do not need).
 async function solveItemMaxAsync(targetId, graph) {
   const model = buildItemMaxModel(targetId, graph);
-  return model ? _itemMaxFromResult(await solveForgeAware(model)) : null;
+  if (!model) return null;
+  const key = JSON.stringify(model);
+  if (_itemMaxMemo.has(key)) {
+    const v = _itemMaxMemo.get(key);
+    _itemMaxMemo.delete(key);   // most recent last
+    _itemMaxMemo.set(key, v);
+    return v;
+  }
+  const v = _itemMaxFromResult(await solveForgeAware(model));
+  if (v == null) return v;   // a failed solve may not fail next time
+  _itemMaxMemo.set(key, v);
+  if (_itemMaxMemo.size > 256) _itemMaxMemo.delete(_itemMaxMemo.keys().next().value);
+  return v;
+}
+const _itemMaxMemo = new Map();
+
+// fn over items, at most `limit` at a time; results in item order.
+async function _mapLimit(items, limit, fn) {
+  const out = new Array(items.length);
+  let next = 0;
+  const lane = async () => {
+    while (next < items.length) {
+      const i = next++;
+      out[i] = await fn(items[i], i);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, lane));
+  return out;
 }
 
 /* Forge layout copies (fz_n_*) are whole numbers, and branching on them
@@ -1206,10 +1709,16 @@ function _fixForgeCopies(model, others, ks, copies) {
 
 // `exact: false` (the canonical pass): when the quick whole-area paths miss,
 // give up rather than run the exact MILP — the caller keeps its result.
-async function solveForgeAware(model, solveFn = solveLPAsync, { reuse = null, exact = true } = {}) {
+// `polish` (settled solves): when the round-up wins, still try to merge its
+// copies into fewer arrays, or one forge more where that pays
+// (_forgeImproveCopies); after a pick, the same.
+async function solveForgeAware(model, solveFn = solveLPAsync, { reuse = null, exact = true, polish = false } = {}) {
   const layoutInts = (model.generals || []).filter(g => g.startsWith('fz_n_'));
   if (!layoutInts.length) return _solveForgePure(model, solveFn, exact);
-  const others = model.generals.filter(g => !g.startsWith('fz_n_'));
+  // Region assignments (fz_x_, fz_y_) go with the copies: relaxed in step 1,
+  // integer in the pick, continuous (any fractional split) once copies are
+  // fixed, as the packer has checked those copies fit.
+  const others = model.generals.filter(g => !_forgeCopyInt(g));
   const ks = layoutInts.map(g => +g.slice(5));
   if (reuse?.size) {
     // A drag frame is a preview: one-item-per-area stays relaxed until the
@@ -1238,20 +1747,147 @@ async function solveForgeAware(model, solveFn = solveLPAsync, { reuse = null, ex
     // re-solve with those layouts left out, keeping the result only if it is
     // still feasible.
     const TINY = 1e-3;
+    let best = null, copies = ceil;
     if (ks.some(k => duty(k) > 1e-9 && duty(k) < TINY)) {
       const trimmed = new Map(ks.map(k => [k, duty(k) < TINY ? 0 : ceil.get(k)]));
       const result = await solveFn(_fixForgeCopies(model, others, ks, trimmed));
-      if (result?.feasible) return result;
+      if (result?.feasible) { best = result; copies = trimmed; }
     }
-    ks.forEach(k => { relaxed[`fz_n_${k}`] = ceil.get(k); });
-    return relaxed;
+    if (!best) {
+      ks.forEach(k => { relaxed[`fz_n_${k}`] = ceil.get(k); });
+      best = relaxed;
+    }
+    if (polish) return (await _forgeImproveCopies(model, others, ks, copies, best, solveFn)) || best;
+    return best;
   }
-  const pick = await _pickForgeCopies(model, relaxed, ks, solveFn);
+  const pick = await _pickPackedCopies(model, relaxed, ks, solveFn);
   if (pick) {
     const result = await _solveForgePure(_fixForgeCopies(model, others, ks, pick), solveFn);
-    if (result?.feasible) return result;
+    if (result?.feasible) {
+      if (!polish) return result;
+      return (await _forgeImproveCopies(model, others, ks, pick, result, solveFn)) || result;
+    }
   }
+  // The packing rows let through copies the packer cannot place, or the pick
+  // found none in its time: solve again with one copy per region.
+  if (_forgePacking(model)) return solveForgeAware(_forgeOneCopyPerRegion(model), solveFn, { exact, polish });
   return solveFn(model);
+}
+
+// The copy pick, packed. The region integers (fz_x_, fz_y_) make the pick
+// several times slower and most picks have room to spare, so pick without
+// them first and keep that pick when the packer places it; only when it does
+// not, pick with them. Returns copies that pack, or null.
+async function _pickPackedCopies(model, relaxed, ks, solveFn) {
+  if (!_forgePacking(model)) return _pickForgeCopies(model, relaxed, ks, solveFn);
+  const free = await _pickForgeCopies(_forgeNoRegions(model), relaxed, ks, solveFn);
+  if (free && _forgeCopiesPack(free)) return free;
+  const pick = await _pickForgeCopies(model, relaxed, ks, solveFn);
+  return pick && _forgeCopiesPack(pick) ? pick : null;
+}
+
+// The model's objective at `result`.
+function _forgeObjective(model, result) {
+  return Object.entries(model.variables)
+    .reduce((s, [name, coefs]) => s + (coefs[model.optimize] || 0) * (Number(result[name]) || 0), 0);
+}
+
+/* Settled solves: try small changes to the copies, each re-solved with
+   copies fixed (~75 ms), and keep one only when it is no worse.
+
+     merge  two copies → the layout with their forges together and fewer
+            arrays (2 × bipolar-1 → bipolar-2, bipolar-1 + bipolar-6 →
+            bipolar-7): same forges, same fuel. Kept when the score is no
+            lower, the Xiragen no higher and the conversions no lower.
+     grow   two copies → the layout with one forge more (bipolar-1 +
+            bipolar-6 → bipolar-8). The pick weighs idle forges against
+            fuel, not profit, so it can stop one forge short of the better
+            plan. Kept only when the score rises and items per Xiragen do
+            not drop.
+
+   Merges first, most arrays saved first; after an accepted change the
+   candidates are drawn again from the new copies. At most `budget`
+   re-solves. The round-up and the pick are the starting point, so this can
+   only ever keep or improve them. Replaced a MILP that minimised arrays at
+   the pick's fuel, which ran to its 0.5 s cap on every settled solve and
+   improved nothing on the reference plans. */
+async function _forgeImproveCopies(model, others, ks, copies, best, solveFn, budget = 4) {
+  const lays = window.FORGE_LAYOUTS?.layouts || [];
+  const info = k => ({
+    kind: lays[k]?.kind,
+    forges: model.variables[`fz_n_${k}`]?.facc || 0,
+    areas: model.variables[`fz_n_${k}`]?.forgeAreas || 0,
+  });
+  // Per kind and forge count, the layout with the fewest arrays.
+  const byForges = new Map();
+  ks.forEach(k => {
+    const i = info(k), key = i.kind + ':' + i.forges, had = byForges.get(key);
+    if (had == null || info(had).areas > i.areas) byForges.set(key, k);
+  });
+  const candidates = cur => {
+    const units = [...cur].flatMap(([k, n]) => Array(n).fill(k));
+    const seen = new Set(), list = [];
+    units.forEach((a, i) => units.slice(i + 1).forEach(b => {
+      const A = info(a), B = info(b), pair = Math.min(a, b) + ',' + Math.max(a, b);
+      if (A.kind !== B.kind || seen.has(pair)) return;
+      seen.add(pair);
+      [0, 1].forEach(extra => {
+        const t = byForges.get(A.kind + ':' + (A.forges + B.forges + extra));
+        if (t == null) return;
+        const saved = A.areas + B.areas - info(t).areas;
+        if (!extra && saved <= 0) return;
+        const next = new Map(cur);
+        next.set(a, next.get(a) - 1);
+        next.set(b, next.get(b) - 1);
+        next.set(t, (next.get(t) || 0) + 1);
+        list.push({ copies: next, merge: !extra, saved });
+      });
+    }));
+    return list.sort((x, y) => (y.merge - x.merge) || (y.saved - x.saved));
+  };
+  const tolOf = (a, b) => 1e-7 * Math.max(1, Math.abs(a), Math.abs(b));
+  const max = model.opType !== 'min';
+  const keep = (cand, base, merge) => {
+    const a = _forgeObjective(model, cand), b = _forgeObjective(model, base), tol = tolOf(a, b);
+    const gain = max ? a - b : b - a;
+    const u = _forgeFuelUse(model, cand), v = _forgeFuelUse(model, base);
+    if (merge) {
+      return gain >= -tol && u.fuel <= v.fuel + 1e-6 * Math.max(1, v.fuel)
+        && u.converted >= v.converted - 1e-6 * Math.max(1, v.converted);
+    }
+    const per = x => (x.fuel > 1e-9 ? x.converted / x.fuel : 0);
+    return gain > tol && per(u) >= per(v) - 1e-9 * Math.max(1, per(v));
+  };
+  let cur = copies, curResult = best, tries = 0;
+  for (let changed = true; changed && tries < budget;) {
+    changed = false;
+    for (const c of candidates(cur)) {
+      if (!_forgeCopiesFit(model, c.copies)) continue;
+      if (tries++ >= budget) break;
+      const r = await _solveForgePure(_fixForgeCopies(model, others, ks, c.copies), solveFn, false);
+      if (r?.feasible && keep(r, curResult, c.merge)) {
+        cur = c.copies;
+        curResult = r;
+        changed = true;
+        break;
+      }
+    }
+  }
+  return curResult === best ? null : curResult;
+}
+
+// Forge fuel burned (Xiragen/min, from the layouts' balance coefficients)
+// and items converted (fz_c_*) in `result`.
+function _forgeFuelUse(model, result) {
+  let fuel = 0, converted = 0;
+  Object.entries(model.variables).forEach(([name, coefs]) => {
+    const v = Number(result[name]) || 0;
+    if (name.startsWith('fz_c_')) converted += v;
+    else if (/^fz_[nu]_/.test(name)) {
+      Object.entries(coefs).forEach(([row, coef]) => { if (row.startsWith('bal_') && coef < 0) fuel -= coef * v; });
+    }
+  });
+  return { fuel, converted };
 }
 
 /* One item per area with the copies fixed. Its integers (fz_p*) only bind
@@ -1392,8 +2028,12 @@ async function _forgePureFits(model, result, solveFn) {
     if ((model.generals || []).includes(name)) generals.push(name);
   });
   _addForgeRemainderCuts(constraints, variables, generals);
-  const r = await solveFn({ optimize: 'none', opType: 'min', constraints, variables, generals });
-  return !!r?.feasible;
+  // Capped: when the rates do not fit, HiGHS took ~0.4 s to prove it (on the
+  // reference plan under PWM) where the exact solve it falls back to takes
+  // ~70 ms. No answer in time takes that same fallback. The objective is 0,
+  // so a point that fits is Optimal at once; anything else is no answer.
+  const r = await solveFn({ optimize: 'none', opType: 'min', constraints, variables, generals, options: { time_limit: 0.1 } });
+  return r?.status === 'Optimal';
 }
 
 /* The rates an array type makes per area are all multiples of one step
@@ -1443,17 +2083,19 @@ function _addForgeRemainderCuts(constraints, variables, generals) {
   });
 }
 
-// Rows other than fz_link that whole copies are charged to (region space,
-// forge facility caps): do the copies in `copies` stay within them?
+// Do whole copies `copies` fit: the rows they are charged to besides fz_link
+// (forge facility caps; one copy per region in the fallback), and region
+// space by the packer when the model packs?
 function _forgeCopiesFit(model, copies) {
   const lhs = {};
   copies.forEach((n, k) => {
     Object.entries(model.variables[`fz_n_${k}`] || {}).forEach(([row, coef]) => {
-      if (!model.constraints[row] || row.startsWith('fz_link_')) return;
+      if (!model.constraints[row] || row.startsWith('fz_link_') || _forgePackRow(row)) return;
       lhs[row] = (lhs[row] || 0) + coef * n;
     });
   });
-  return Object.entries(lhs).every(([row, v]) => !(model.constraints[row].max < v - 1e-6));
+  return Object.entries(lhs).every(([row, v]) => !(model.constraints[row].max < v - 1e-6))
+    && (!_forgePacking(model) || _forgeCopiesPack(copies));
 }
 
 // Step 3: whole copies delivering the relaxed solve's conversions per array
@@ -1461,11 +2103,27 @@ function _forgeCopiesFit(model, copies) {
 // per area on, they must also deliver each forge recipe's rate on whole areas
 // (the fz_p* block, its recipe rows turned into needs like the types').
 async function _pickForgeCopies(model, relaxed, ks, solveFn = solveLPAsync) {
+  const pickModel = _forgePickModel(model, relaxed, ks);
+  // The Metastorage scan re-runs the main solve, usually with the same forge
+  // needs: reuse a pick made for an identical model.
+  const key = JSON.stringify(pickModel);
+  if (_forgePickMemo.has(key)) return new Map(_forgePickMemo.get(key));
+  const r = await solveFn(pickModel);
+  if (!r?.feasible) return null;
+  const pick = new Map(ks.map(k => [k, Math.round(Number(r[`fz_n_${k}`]) || 0)]));
+  _forgePickMemo.set(key, [...pick]);
+  if (_forgePickMemo.size > 8) _forgePickMemo.delete(_forgePickMemo.keys().next().value);
+  return pick;
+}
+
+// The copy pick's model: whole copies (and areas, and regions when `model`
+// has them) delivering the relaxed solve's conversions, minimising fuel.
+function _forgePickModel(model, relaxed, ks) {
   const constraints = {};
   const variables = {};
   const generals = [];
   const keepRow = row => row.startsWith('fz_link_') || row.startsWith('fz_t_')
-    || row === 'fz_region' || (row.startsWith('fac_') && model.constraints[row])
+    || row.startsWith('fz_region_') || _forgePackRow(row) || (row.startsWith('fac_') && model.constraints[row])
     || (row.startsWith('fz_p') && !row.startsWith('fz_po_'))
     || row.startsWith('fz_tc_') || row.startsWith('fz_tn_');
   const needRow = row => row.startsWith('fz_cap_') || row.startsWith('fz_po_');
@@ -1489,7 +2147,7 @@ async function _pickForgeCopies(model, relaxed, ks, solveFn = solveLPAsync) {
     return v;
   };
   Object.entries(model.variables).forEach(([name, coefs]) => {
-    if (_forgeAreaInt(name)) {   // whole-area block (fz_p*, fz_ta_*)
+    if (_forgeAreaInt(name) || _forgeRegionVar(name)) {   // whole areas (fz_p*, fz_ta_*), regions
       variables[name] = take(coefs, false);
       if ((model.generals || []).includes(name)) generals.push(name);
       return;
@@ -1512,21 +2170,14 @@ async function _pickForgeCopies(model, relaxed, ks, solveFn = solveLPAsync) {
     variables[name] = v;
   });
   _addForgeRemainderCuts(constraints, variables, generals);
-  // The Metastorage scan re-runs the main solve, usually with the same forge
-  // needs: reuse a pick made for an identical model.
-  // A time cap: the pick is a heuristic step (the fixed re-solve maximises
-  // production on whatever copies it gets), and under PWM with the idle
-  // weight HiGHS finds a pick within ~0.5 % of optimal in 0.15 s but takes
-  // ~3 s to prove it. Whole-fuel picks finish well inside the cap.
-  const pickModel = { optimize: 'fuel', opType: 'min', constraints, variables, generals, options: { time_limit: 0.4 } };
-  const key = JSON.stringify(pickModel);
-  if (_forgePickMemo.has(key)) return new Map(_forgePickMemo.get(key));
-  const r = await solveFn(pickModel);
-  if (!r?.feasible) return null;
-  const pick = new Map(ks.map(k => [k, Math.round(Number(r[`fz_n_${k}`]) || 0)]));
-  _forgePickMemo.set(key, [...pick]);
-  if (_forgePickMemo.size > 8) _forgePickMemo.delete(_forgePickMemo.keys().next().value);
-  return pick;
+  // A time cap and a gap: the pick is a heuristic step (the fixed re-solve
+  // maximises production on whatever copies it gets), and under PWM with
+  // the idle weight HiGHS cannot prove its pick inside seconds. The cap was
+  // 0.4 s; on the reference plan that stopped a whole-fuel pick at 20 forges
+  // where 18 do (proven in 0.3–0.85 s) and a PWM pick at 139 where 125 is
+  // found by 0.6 s. So 1 s, with a 0.1 % gap (well under one forge's fuel)
+  // to stop early once proven.
+  return { optimize: 'fuel', opType: 'min', constraints, variables, generals, options: { time_limit: 1, mip_rel_gap: 1e-3 } };
 }
 const _forgePickMemo = new Map();
 // Under PWM, the share of a copy's full fuel the copy pick charges for
@@ -3656,6 +4307,7 @@ async function runSolver(inPlace = false, pinAll = false) {
   // entirely — single=0.0ms in the timing log confirms the fast path.
   if (_singleMaxDirty) {
     _singleMaxMap = {};
+    const todo = [];
     for (const [iid, info] of graph.itemNodes) {
       if (info.isRawMaterial) continue;
       if (!productionSet.has(iid)) continue;
@@ -3664,12 +4316,20 @@ async function runSolver(inPlace = false, pinAll = false) {
         _singleMaxMap[iid] = _maxCache.get(ck);
         continue;
       }
-      const v = await solveItemMaxAsync(iid, graph);
-      if (solveGeneration !== _solverRunGeneration) return;
+      todo.push([iid, ck]);
+    }
+    // Side by side, one item per LP worker. Each item checks the generation
+    // before it starts, so a newer solve stops the batch at the next item
+    // instead of queueing behind all of them.
+    const values = await _mapLimit(todo, LP_POOL_SIZE, ([iid]) =>
+      solveGeneration === _solverRunGeneration ? solveItemMaxAsync(iid, graph) : null);
+    if (solveGeneration !== _solverRunGeneration) return;
+    todo.forEach(([iid, ck], i) => {
+      const v = values[i];
       const final = (typeof v === 'number' && isFinite(v) && v >= 0) ? v : 1e6;
       _singleMaxMap[iid] = final;
       _maxCache.set(ck, final);
-    }
+    });
     production.forEach(p => {
       const max = _singleMaxMap[p.id];
       if (!(typeof max === 'number' && isFinite(max) && max >= 0)) return;
@@ -3941,7 +4601,7 @@ async function runSolver(inPlace = false, pinAll = false) {
     constraints,
     variables,
     generals: relaxed ? [] : solveGenerals,
-  }, solveLPAsync, { reuse: relaxed ? null : forgeReuse });
+  }, solveLPAsync, { reuse: relaxed ? null : forgeReuse, polish: !relaxed && !inPlace });
   try {
     if (!pinAll) {
       Object.keys(variables).forEach(name => {
@@ -3999,24 +4659,34 @@ async function runSolver(inPlace = false, pinAll = false) {
               relaxedBaseline, variables, recipeList, null,
             );
         }
-        for (const itemId of allMetaCandidates) {
-          // HiGHS itself is synchronous. Yielding between candidates lets the
-          // browser paint controls and process a new drag; a newer solve then
-          // cancels this scan at the generation check.
-          await new Promise(resolve => setTimeout(resolve, 0));
-          if (solveGeneration !== _solverRunGeneration) return;
-          const meta = _installMetastorageVariable(
-            itemId, variables, constraints, effectivePriceByItem,
-          );
-          if (!meta) continue;
+        // Candidates solve side by side across the LP pool, each on its own
+        // shallow copy of the model: installing a candidate only replaces
+        // variables.meta_import and constraints.meta_ttv, so the copies share
+        // everything else untouched. The best is then chosen in candidate
+        // order, exactly as the one-at-a-time loop did. Each lane checks the
+        // generation before it starts, so a newer solve stops the scan.
+        let done = 0;
+        const scanned = await _mapLimit(allMetaCandidates, LP_POOL_SIZE, async itemId => {
+          if (solveGeneration !== _solverRunGeneration) return null;
+          const vars = { ...variables }, cons = { ...constraints };
+          const meta = _installMetastorageVariable(itemId, vars, cons, effectivePriceByItem);
+          if (!meta) return null;
+          const candidateResult = await solveForgeAware({
+            optimize: mainObjective, opType: mainOpType, constraints: cons, variables: vars, generals: [],
+          }, solveLPAsync);
+          done++;
+          if (solveStamp && solveGeneration === _solverRunGeneration)
+            solveStamp.textContent = `Optimising Meta transfer (${done}/${allMetaCandidates.length})...`;
+          return { meta, vars, candidateResult };
+        });
+        if (solveGeneration !== _solverRunGeneration) return;
+        for (const entry of scanned) {
+          if (!entry) continue;
+          const { meta, vars, candidateResult } = entry;
           metaCandidatesEvaluated++;
-          const candidateResult = await solveMain(true);
-          if (solveGeneration !== _solverRunGeneration) return;
-          if (solveStamp)
-            solveStamp.textContent = `Optimising Meta transfer (${metaCandidatesEvaluated}/${allMetaCandidates.length})...`;
           if (!candidateResult?.feasible) continue;
           const metrics = _metastorageSolveMetrics(
-            candidateResult, variables, recipeList, meta,
+            candidateResult, vars, recipeList, meta,
           );
           if (!relaxedBestMetrics || _isBetterMetastorageSolve(metrics, relaxedBestMetrics, mainOpType)) {
             relaxedBestMetrics = metrics;
@@ -4130,7 +4800,7 @@ async function runSolver(inPlace = false, pinAll = false) {
       let canonGenerals = solveGenerals;
       if (_lastForgeBlock) {
         canonVars = { ...variables };
-        canonGenerals = solveGenerals.filter(g => !g.startsWith('fz_n_'));
+        canonGenerals = solveGenerals.filter(g => !_forgeCopyInt(g));
         // With whole fuel the copies carry fuel, so they stay exactly as built.
         _lastForgeBlock.layouts.forEach(L => {
           const row = `fz_fix_${L.k}`;

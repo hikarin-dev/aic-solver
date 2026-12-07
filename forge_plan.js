@@ -47,9 +47,10 @@ function _fpProductsByType() {
      4. last resort, an area time-shared between array types. The solver
         rules it out (whole areas per type), so it marks a bug if it shows.
    Each copy of a layout then takes an even share of the full areas, and the
-   remainders fill the last copies, so most copies come out identical. */
+   remainders fill the last copies, so most copies come out identical. The
+   copies are drawn where the plan packed them (plan.packed). */
 const FP_KIND_COST = { partial: 100, mixedFull: 101, mixed: 400, shared: 1000 };
-let _fpAssign = null;      // { plan, key, byEntry: [[{ count, areas }]] }
+let _fpAssign = null;      // { plan, key, byEntry: [per copy: [{ x, y, proj, slot }]] }
 let _fpRenderToken = 0;
 
 function _fpProductKey(products) {
@@ -64,7 +65,7 @@ async function _fpAssignFor(plan, products) {
   if (_fpAssign?.plan === plan && _fpAssign.key === key) return _fpAssign;
   let byEntry = null;
   try { byEntry = await _fpSolveAssignment(plan, products, { mixAll: !pure }); } catch (e) { byEntry = null; }
-  _fpAssign = { plan, key, byEntry: byEntry || plan.layouts.map(entry => _fpRoundedGroups(entry, products)) };
+  _fpAssign = { plan, key, byEntry: byEntry || plan.layouts.map(entry => _fpRoundedCopies(entry, products)) };
   return _fpAssign;
 }
 
@@ -200,27 +201,14 @@ async function _fpSolveAssignment(plan, products, { mixAll = false } = {}) {
       });
       perCopy.forEach((slots, cj) => slots.forEach((slot, k) => { if (k < idx.length) copies[cj].set(idx[k], slot); }));
     });
-    return _fpGroupCopies(entry, copies);
+    return copies.map(slots => entry.layout.areas.map((a, i) => ({ x: a[0], y: a[1], proj: a[2], slot: slots.get(i) || null })));
   });
-}
-
-// Copies with the same areas drawn once, with how many there are.
-function _fpGroupCopies(entry, copies) {
-  const sig = map => [...map.entries()].sort((a, b) => a[0] - b[0])
-    .map(([i, s]) => `${i}:${s.kind}:${s.typeId}:${s.parts.map(p => p.rid + '=' + p.out.toFixed(3)).join(',')}`).join('|');
-  const groups = [];
-  copies.forEach(map => {
-    const key = sig(map);
-    const g = groups.find(x => x.key === key);
-    if (g) g.count++;
-    else groups.push({ key, count: 1, slots: map });
-  });
-  return groups.map(g => ({ count: g.count, areas: entry.layout.areas.map((a, i) => ({ x: a[0], y: a[1], proj: a[2], slot: g.slots.get(i) || null })) }));
 }
 
 // Fallback when the MILP has no answer: the LP's tier split rounded to
 // whole areas (largest remainder), products of one type sharing each area.
-function _fpRoundedGroups(entry, products) {
+// Every copy alike.
+function _fpRoundedCopies(entry, products) {
   const areas = _fpAssignAreas(entry).map(a => {
     if (!a.type) return { x: a.x, y: a.y, proj: a.proj, slot: null };
     const list = products[a.typeId] || [];
@@ -228,7 +216,7 @@ function _fpRoundedGroups(entry, products) {
     const parts = total > 0 ? list.map(p => ({ rid: p.rid, itemId: p.itemId, unit: p.unit, out: a.items * p.rate / total })) : [];
     return { x: a.x, y: a.y, proj: a.proj, slot: { kind: 'rounded', typeId: a.typeId, fill: 1, parts } };
   });
-  return [{ count: entry.copies, areas }];
+  return Array.from({ length: entry.copies }, () => areas);
 }
 
 // One copy's areas, each with the array type it shows (or null when idle).
@@ -291,24 +279,53 @@ function _fpAreaTip(entry, a) {
   };
 }
 
-function _fpDiagram(entry, areas) {
-  const lat = window.FORGE_LAYOUTS.lattice || { pitch: 9, size: 5, offset: 3, region: 65 };
-  const { pitch: P, size: S, offset: O, region: R } = lat;
-  const arrays = window.RECIPES_DB.forgeArrays.types;
-  const tile = c => O + P * c;
-  const dirs = { E: [1, 0], W: [-1, 0], N: [0, -1], S: [0, 1] };
+// One region with every copy the plan packed into it (forgePackPlan), each
+// turned and moved to its place, the lattice centred in the region. Frames
+// share one scale across the plan, set by its largest region.
+function _fpRegionDiagram(region, assign, plan) {
+  const lat = window.FORGE_LAYOUTS.lattice || { pitch: 9, size: 5 };
+  const { pitch: P, size: S } = lat;
+  const R = region.tiles, N = region.cells;
+  const O = (R - (N * S + (N - 1) * (P - S))) / 2;
+  const largest = Math.max(R, ...plan.regions);
+  const width = (R + 2 * P) / (largest + 2 * P) * 100;
   let s = `<rect x="0" y="0" width="${R}" height="${R}" class="fp-region"/>`;
-  entry.layout.poles.forEach(([x, y, d, ok]) => {
-    const [dx, dy] = dirs[d];
-    const cx = tile(x) + S / 2, cy = tile(y) + S / 2;
+  // Poles under the buildings, so each item's arrows never cover another's.
+  const items = region.items.map(it => {
+    const { s: sym, dx, dy } = it.place;
+    const at = pt => { const [x, y] = forgeSym(pt, sym); return [O + P * (x + dx), O + P * (y + dy)]; };
+    const li = plan.layouts.indexOf(it.entry);
+    return { entry: it.entry, at, sym, areas: assign.byEntry[li]?.[it.copy] || [] };
+  });
+  items.forEach(it => { s += _fpPoles(it, P, S); });
+  items.forEach(it => { s += _fpAreas(it, S) + _fpForges(it, S); });
+  const names = region.items.map(it => it.entry.name).join(', ');
+  return `<svg viewBox="${-P} ${-P} ${R + 2 * P} ${R + 2 * P}" class="fp-svg" style="width:${width.toFixed(2)}%" role="img" aria-label="${R} × ${R} region: ${_esc(names)}">${s}</svg>`;
+}
+
+function _fpPoles(it, P, S) {
+  const dirs = { E: [1, 0], W: [-1, 0], N: [0, -1], S: [0, 1] };
+  let s = '';
+  it.entry.layout.poles.forEach(([x, y, d, ok]) => {
+    const [dx, dy] = dirs[forgeSymDir(d, it.sym)];
+    const [tx, ty] = it.at([x, y]);
+    const cx = tx + S / 2, cy = ty + S / 2;
     const x1 = cx + dx * (S / 2 + 0.3), y1 = cy + dy * (S / 2 + 0.3);
     const x2 = cx + dx * (P - S / 2 - 0.4), y2 = cy + dy * (P - S / 2 - 0.4);
     const hx = x2 - dx * 1.3, hy = y2 - dy * 1.3, px = -dy * 0.95, py = dx * 0.95;
     const cls = ok ? 'fp-pole' : 'fp-pole waste';
     s += `<path class="${cls}" d="M${x1} ${y1}L${hx} ${hy}"/><path class="${cls} head" d="M${x2} ${y2}L${hx + px} ${hy + py}L${hx - px} ${hy - py}Z"/>`;
   });
-  areas.forEach(a => {
-    const tx = tile(a.x), ty = tile(a.y);
+  return s;
+}
+
+// One copy's areas, coloured by the array each runs, with hover cards.
+function _fpAreas(it, S) {
+  const arrays = window.RECIPES_DB.forgeArrays.types;
+  const entry = it.entry;
+  let s = '';
+  it.areas.forEach(a => {
+    const [tx, ty] = it.at([a.x, a.y]);
     const info = a.slot ? arrays[a.slot.typeId] : null;
     const code = info?.code || '';
     const tier = info ? a.proj / (info.projectionsPerTier || 1) : a.proj;
@@ -326,13 +343,27 @@ function _fpDiagram(entry, areas) {
       <text x="${tx + S / 2}" y="${ty + 2.45}" class="fp-area-label">${label}</text>
       ${a.slot ? `<text x="${tx + S / 2}" y="${ty + 4.05}" class="fp-area-rate">${uvRate(out)}</text>` : ''}</g>`;
   });
-  const mark = entry.kind === 'bipolar' ? 'B' : 'F';
-  entry.layout.forgeList.forEach(([x, y]) => {
-    const tx = tile(x), ty = tile(y);
+  return s;
+}
+
+function _fpForges(it, S) {
+  const mark = it.entry.kind === 'bipolar' ? 'B' : 'F';
+  let s = '';
+  it.entry.layout.forgeList.forEach(([x, y]) => {
+    const [tx, ty] = it.at([x, y]);
     s += `<rect x="${tx + 0.15}" y="${ty + 0.15}" width="${S - 0.3}" height="${S - 0.3}" rx="0.45" class="fp-forge"/>
       <text x="${tx + S / 2}" y="${ty + 3.1}" class="fp-forge-label">${mark}</text>`;
   });
-  return `<svg viewBox="${-P} ${-P} ${R + 2 * P} ${R + 2 * P}" class="fp-svg" role="img" aria-label="${_esc(entry.name)} layout">${s}</svg>`;
+  return s;
+}
+
+// Region sizes as text, repeats counted: "65 × 65, 50 × 50 (×2)". null is a
+// copy no region holds (a read-only solve skips the region rows).
+function _fpRegionText(tiles) {
+  const counts = new Map();
+  tiles.forEach(t => counts.set(t, (counts.get(t) || 0) + 1));
+  return [...counts].sort((a, b) => (b[0] ?? -1) - (a[0] ?? -1))
+    .map(([t, n]) => `${t == null ? 'over the regions' : `${t} × ${t}`}${n > 1 ? ` (×${n})` : ''}`).join(', ');
 }
 
 // Area hover cards use the Buildings chip card (usage_views.js), wired once
@@ -393,10 +424,10 @@ async function renderForgePlan() {
   _fpTips = [];
   // Area counts by how cleanly they run, over every copy.
   const kinds = { full: 0, partial: 0, mixed: 0, shared: 0, rounded: 0 };
-  assign.byEntry.forEach(groups => groups.forEach(g => g.areas.forEach(a => {
+  assign.byEntry.forEach(copies => copies.forEach(areas => areas.forEach(a => {
     if (!a.slot) return;
     const kind = a.slot.kind === 'mixedPartial' ? 'mixed' : a.slot.kind;
-    kinds[kind] += g.count;
+    kinds[kind]++;
   })));
   const loose = [
     kinds.partial ? `${kinds.partial} partial` : '',
@@ -415,7 +446,7 @@ async function renderForgePlan() {
       : fullFuel > 0 ? `${Math.round(plan.fuel / fullFuel * 100)}% of ${uvRate(fullFuel)} at full fuel` : '')}
     ${stat('Converted', `${uvRate(plan.converted)}/min`)}
     ${stat('Per Xiragen', perXiragen.toFixed(2))}
-    ${stat('Regions', `${uvTrimZeros(plan.regionsUsed.toFixed(2))} / ${plan.regions}`)}
+    ${stat('Regions', `${plan.regionsUsed} / ${plan.regions.length}`, _fpRegionText(plan.packed.map(r => r.tiles)))}
     ${kinds.rounded ? '' : stat('Areas', `${kinds.full} full`, loose || 'one item each, no remainder')}
   </div>`;
 
@@ -427,11 +458,23 @@ async function renderForgePlan() {
   }).join('');
   const types = `<table class="fp-table"><thead><tr><th>Array</th><th>Products</th><th>Converted</th><th>Xiragen</th></tr></thead><tbody>${typeRows}</tbody></table>`;
 
-  const cards = plan.layouts.map((l, li) => {
-    const groups = assign.byEntry[li];
-    const diagrams = groups.map(g => groups.length > 1
-      ? `<figure class="fp-copy"><figcaption class="uv-num">×${g.count}</figcaption>${_fpDiagram(l, g.areas)}</figure>`
-      : _fpDiagram(l, g.areas)).join('');
+  // One card per region in use, its layouts packed as they would be built.
+  const regionCards = plan.packed.map(r => {
+    const counts = new Map();
+    r.items.forEach(it => counts.set(it.entry, (counts.get(it.entry) || 0) + 1));
+    const names = [...counts].map(([e, n]) => `${_esc(e.name)}${n > 1 ? ` ×${n}` : ''}`).join(' + ');
+    const forges = r.items.reduce((sum, it) => sum + it.entry.forges, 0);
+    return `<section class="fp-card">
+      <header class="fp-card-head">
+        <strong class="uv-num">${r.tiles} × ${r.tiles}</strong>
+        <span class="uv-num">${forges} forge${forges === 1 ? '' : 's'}</span>
+        <span class="uv-muted">${names}</span>
+      </header>
+      <div class="fp-card-body">${_fpRegionDiagram(r, assign, plan)}</div>
+    </section>`;
+  }).join('');
+
+  const cards = plan.layouts.map(l => {
     const tierRows = l.tiers.map(t => {
       const used = Object.entries(t.used).map(([id, v]) => `<span class="fp-chip fp-${arrays[id].code}">${arrays[id].code}</span> <span class="uv-num">${uvRate(v)}</span>`).join(' ');
       return `<tr><td class="uv-num">${t.proj}</td><td class="uv-num">${t.count} × ${l.copies}</td><td>${used || '<span class="uv-muted">unused</span>'}</td></tr>`;
@@ -443,10 +486,9 @@ async function renderForgePlan() {
         ${plan.wholeFuel
           ? `<span class="fp-duty uv-num" title="Share of these forges' capacity the plan uses; their Xiragen is paid in full">${Math.round(l.duty * 100)}% used</span>`
           : `<span class="fp-duty uv-num" title="Share of the time this layout's forges are fuelled (PWM)">${Math.round(l.duty * 100)}% duty</span>`}
-        <span class="uv-num uv-muted">${uvRate(l.fuel)} Xiragen/min · ${uvTrimZeros((l.regionShare * l.copies).toFixed(2))} region</span>
+        <span class="uv-num uv-muted">${uvRate(l.fuel)} Xiragen/min · ${_fpRegionText(l.regionTiles)}</span>
       </header>
       <div class="fp-card-body">
-        ${diagrams}
         <table class="fp-table fp-tiers"><thead><tr><th>Projections</th><th>Areas</th><th>Converted per min</th></tr></thead><tbody>${tierRows}</tbody></table>
       </div>
     </section>`;
@@ -457,11 +499,12 @@ async function renderForgePlan() {
       <span><i class="fp-L"></i>L-Array</span><span><i class="fp-T"></i>T-Array</span><span><i class="fp-E"></i>E-Array</span>
       <span><i class="fp-idle"></i>Unused area</span>${kinds.rounded ? '' : '<span><i class="fp-loose-key"></i>Partly fed area</span>'}<span><i class="fp-forge-key"></i>Forge (B Bipolar, F single)</span>
     </div>
+    <div class="fp-cards">${regionCards}</div>
     <div class="fp-cards">${cards}</div>
     <p class="fp-note">${kinds.rounded
-      ? 'Each diagram is one copy. An area\'s label is its array and tier with its full-duty rate per minute. The solver may split a tier\'s areas between arrays in any proportion; the diagram rounds that to whole areas.'
-      : `Each diagram is one copy, or the copies that match it. An area's label is its array and tier with what it makes per minute; it runs one array type and is fed at most ${plan.rolls}/min. ${forgePureOn()
+      ? 'Each diagram is one region and the layouts built in it. An area\'s label is its array and tier with its full-duty rate per minute. The solver may split a tier\'s areas between arrays in any proportion; the diagram rounds that to whole areas.'
+      : `Each diagram is one region and the layouts built in it. An area's label is its array and tier with what it makes per minute; it runs one array type and is fed at most ${plan.rolls}/min. ${forgePureOn()
         ? 'Areas run one item at full feed wherever they can; what is left takes one partial area per item, and only 100% arrays mix items.'
         : 'Items of one array type may share an area.'}${plan.wholeFuel ? '' : ' Under PWM the duty sets the Xiragen the forges burn, not an area\'s rate, so areas past what the plan needs stand idle.'}${kinds.shared ? ' A shared area splits its time between array types, which a build cannot do: please report this plan.' : ''}`}
-      Region space is the bounding box of each layout, so it never packs two full diagonals into one region.</p>`;
+      Layouts share a region where they fit together, turned or mirrored if need be, with no area, forge or projection overlapping; regions are drawn to scale.</p>`;
 }

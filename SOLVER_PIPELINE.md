@@ -326,7 +326,7 @@ writes the averages into the assets:
   tab, and repoints old pins to `replacedBy`.
 
 - **Forge layout mode** (Advanced Settings → *Plan forge layouts*, URL `fm=1`,
-  regions `fr=`). Instead of one efficiency number, the forges are built from
+  regions `fr=`, core area `fc=1`). Instead of one efficiency number, the forges are built from
   a catalog of solved layouts (`assets/forge_layouts.json`, exported by
   `solver/export_catalog.py` in
   [forge-array-layouts](https://github.com/hikarin-dev/forge-array-layouts)).
@@ -344,12 +344,80 @@ writes the averages into the assets:
   c_k,t,a ≥ 0 items/min converted as array a on areas with t projections
               Σ_a c_k,t,a / (150 · chance(a,t)) ≤ count_k,t · u_k
   Σ forge products of array a ≤ Σ_k,t c_k,t,a
-  Σ_k regionShare_k · n_k ≤ regions
+  x_k,r ∈ ℤ≥0, y_k,r ∈ {0,1}   copies of k in region r, k used in r
+              n_k ≤ Σ_r x_k,r      x_k,r ≤ most_k,N · y_k,r
+              Σ_k cells_k,N · x_k,r ≤ N²      y_a,r + y_b,r ≤ 1 (a, b clash)
   ```
 
-  `regionShare` is each layout's bounding box over the region's 7 × 7 cells,
-  so two full diagonals never share a region; denser packings are their own
-  catalog entries. Single-forge layouts join only when Bipolars are capped.
+  Regions are the AIC build areas, hard-coded and taken in order: the
+  80 × 80 core (only with *Use core AIC area*, since it usually holds the main
+  base), then one 65 × 65 and three 50 × 50. So `fr=3` is 65, 50, 50, or 80,
+  65, 50 with the core. Arrays and forges are 5 × 5 on a 9-tile lattice in
+  every region, so a region of R tiles holds ⌊(R + 4) / 9⌋ cells a side:
+  80 → 9, 65 → 7, 50 → 6.
+
+  Copies share a region where they fit together, cell by cell. On the
+  lattice a layout occupies its area cells and forge cells (forges may use
+  the ring outside the region), and each pole projects onto the next cell;
+  layouts fit together when they share no cell and neither projects onto a
+  cell of the other. Layouts may turn and mirror. Diagonal chains
+  interleave, so `bipolar-12` + `bipolar-4` + 2 × `bipolar-1` (18 forges)
+  build in one 65 × 65, while `bipolar-12` + `bipolar-8` do not. The packer
+  (`forgePackRegion`) holds cells as bits of a 4-word mask over the region
+  and its ring, so a fit test is a few ANDs.
+
+  The region rows above (`_addForgeRegionRows`) give the solver that space.
+  Per region size N the packer finds, once (`_forgeRegionInfo`, ≤ 35 ms),
+  which layouts fit, the fewest region cells each takes (`cells`), how many
+  copies of each fit side by side (`most`, capped at 6) and which pairs never
+  fit together. The rows are necessary, not sufficient (three layouts can
+  fit pairwise but not together), so whole copies are always checked with
+  the packer (`_forgeCopiesPack`, backtracking over which region each copy
+  takes); if a pick does not pack, the solve falls back to one copy per
+  region (`_forgeOneCopyPerRegion`: `Σ_{k: span_k > s'} n_k ≤ #regions ≥ s`,
+  `span_k` the footprint's longer side), which always packs. With this a
+  single region reaches the plan five regions do: on the reference plan
+  18 forges in one 65 × 65 (or the 80 × 80) for 1 to 5 regions, where
+  one copy per region built `three-diagonals` at 7.7 items per Xiragen.
+
+  The region integers (`fz_x_`, `fz_y_`) relax with the copies and stay
+  continuous once copies are fixed. They make the copy pick several times
+  slower and most picks have room to spare, so the pick runs first without
+  them and keeps its copies when they pack; only otherwise does it pick with
+  them (`_pickPackedCopies`).
+
+  The Forge Plan packs the copies into as few regions as will do, the
+  smallest such set first (so the core only when the others are not
+  enough), and draws each region with its layouts (`forgePackPlan`). The
+  packer stops at the first fit, which crowds copies into one corner, so the
+  plan then spreads them (`forgeSpreadRegion`): each copy in turn moves to
+  the fitting placement farthest from the others (largest gap to its nearest
+  neighbour, then largest total gap) until none moves. A short build then
+  sits on the far side of a diagonal instead of beside it; 1–13 ms a region.
+  Single-forge layouts join only when Bipolars are capped.
+
+  After the round-up or the pick, settled solves try small changes to the
+  copies (`_forgeImproveCopies`), each re-solved with copies fixed (~75 ms,
+  at most 4):
+
+  - *merge* two copies into the layout with their forges together and fewer
+    arrays (2 × `bipolar-1` → `bipolar-2`, `bipolar-1` + `bipolar-5` →
+    `bipolar-6`), kept when the score is no lower, the Xiragen no higher and
+    the conversions no lower;
+  - *grow* two copies into the layout with one forge more (`bipolar-1` +
+    `bipolar-6` → `bipolar-8`), kept only when the score rises and items per
+    Xiragen do not drop. The pick weighs idle forges against fuel, not
+    profit, and can stop one forge short: on the reference plan (PWM) this
+    recovers `bipolar-12` + `bipolar-8`, +124,013 at 12.03/Xiragen, over
+    `bipolar-12` + `bipolar-6`, +123,907 at 11.98.
+
+  The starting copies are always the fallback, so this only keeps or
+  improves. It replaced a MILP that minimised arrays at the pick's fuel: that
+  ran to its 0.5 s cap on every settled solve and improved nothing on the
+  reference plans. A per-array weight did not work either: in the main
+  objective it shifted the relaxed solve and cost 1.3 % net profit on one
+  plan, and in the pick HiGHS stops within its gap, far wider than any weight
+  small enough never to outweigh fuel.
 
   *Whole Xiragen only* (URL `fw=1`) charges the fuel on `n_k` instead of
   `u_k`: every built forge burns its full 6/min, so throughput is bought in
@@ -376,8 +444,11 @@ writes the averages into the assets:
   fuel, so a remainder goes to a smaller layout when that is close (default
   plan, 2 regions: 2 × bipolar-12, 24 forges, 4.7 areas idle → bipolar-12 +
   bipolar-8, 20 forges, −0.07 % Heavy Xiranite). The pick runs under a
-  0.4 s cap: HiGHS finds it within ~0.5 % in 0.15 s and spends seconds
-  proving it, and the fixed re-solve maximises production on it anyway.
+  1 s cap with a 0.1 % gap: under PWM HiGHS cannot prove it inside seconds,
+  and the fixed re-solve maximises production on it anyway. The cap was
+  0.4 s, which on the reference plan stopped a whole-fuel pick at 20 forges
+  where 18 do (proven in under 1 s) and a PWM pick at 139 fuel where 125 is
+  found by 0.6 s.
 
   The canonical (determinism) pass pins outputs within ±1e-4 in layout mode:
   the main MILP is accepted within HiGHS's row-scaled tolerance (~3e-4 on
@@ -399,13 +470,16 @@ writes the averages into the assets:
   remainder area; `_addForgeRemainderCuts`, ~700 → ~180 ms), and with copies
   fixed `_solveForgePure` solves relaxed, checks the rates on whole areas in
   a small model (`_forgePureFits`), and solves exactly only if they miss.
+  That check is capped at 0.1 s: proving a miss took ~0.4 s where the exact
+  solve it falls back to takes ~70 ms (and its zero objective makes any fit
+  Optimal at once, so only `Optimal` counts as a fit).
   Picks are memoised per model, so the Metastorage scan's second pass reuses
   the first's. Drag frames keep the constraint relaxed. The Forge Plan
   dialog then lays items out per copy (`_fpSolveAssignment`).
 
   Branching on `n_k` inside the full model cost ~10× a solve, so
-  `solveForgeAware` relaxes the copies, rounds `u_k` up (exact when that fits
-  the region and caps), else picks whole copies in a small fuel-minimising
+  `solveForgeAware` relaxes the copies, rounds `u_k` up (exact when that
+  packs and fits the caps), else picks whole copies in a small fuel-minimising
   MILP and re-solves with them fixed, falling back to the full MILP. Drag
   frames keep the last plan's copies unless a layout runs at full duty; the
   settled solve re-picks. The plan (`_lastForgePlan`) feeds the Buildings
@@ -555,6 +629,16 @@ re-caches). The persistent `_singleMaxMap` is rebuilt lazily — only when
 limits or item list changes. During drag, the map is reused as-is (`single=0.0ms`
 in the timing log).
 
+A rebuild solves the items side by side, one per LP worker (`_mapLimit`
+over the pool; each item checks the solve generation before it starts, so a
+newer solve stops the batch). `solveItemMaxAsync` also memoises by the
+model itself (`_itemMaxMemo`, 256 entries), which survives
+`invalidateMaxCache()`: a settings change clears `_maxCache` wholesale, but
+an item whose model it left unchanged (a setting toggled back, a limit the
+item never reaches) is not solved again. On the reference forge plan a
+settings change went from 3.2 s to 2.2 s (whole fuel) and 3.85 s to 2.8 s
+(PWM) with the pool; a repeated model saves a further ~0.45 s.
+
 The solver log prints a per-phase breakdown so the costly step is obvious at a
 glance: `graph` (build) · `single` (max-rate map; skipped on drag) · `lp` (main
 solve) · `canon` (Phase 3b; skipped on drag) · `pack` (bounded Phase-3 packer)
@@ -679,6 +763,17 @@ Meta candidate solves, canonical solve, and solo-max bound solves use
 `solver_worker.js`. The UI sends a model object; the worker serialises it to
 CPLEX LP text and calls the HiGHS WASM module. `solveLP` remains on the main
 thread only as a compatibility fallback when workers are unavailable.
+
+HiGHS in WASM is single-threaded, so `solveLPAsync` runs a pool of up to
+four workers (`LP_POOL_SIZE`: hardware threads − 1, at most 4), all started
+with the first solve so each has HiGHS loaded before a batch needs it. A
+solve goes to the first idle worker, else the least loaded. Solves issued
+one after another still run one at a time; only callers that issue several
+at once gain: the max-rate rebuild, and the Metastorage candidate scan. The
+scan solves each candidate on a shallow copy of the model (installing one
+replaces only `variables.meta_import` and `constraints.meta_ttv`) and then
+picks the best in candidate order, exactly as the one-at-a-time loop did.
+A worker error takes the whole pool down to the main-thread fallback.
 
 Two structural caches remove repeated work without caching any user-adjustable
 bounds:

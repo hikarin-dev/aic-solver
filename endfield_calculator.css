@@ -1307,7 +1307,7 @@ header.top-nav > .region-toggle + .top-actions { margin-left: 0; }
   border-bottom: 1px solid var(--border-inner);
 }
 .prod-options-combined {
-  justify-content: flex-end;
+  justify-content: space-between;
   gap: 0.75rem;
 }
 .prod-option-control {
@@ -1324,7 +1324,7 @@ header.top-nav > .region-toggle + .top-actions { margin-left: 0; }
 
 /* Rebuilding phase presets, under the option toggles and aligned with them. */
 .phase-row {
-  justify-content: flex-end;
+  justify-content: space-between;
   padding-top: 0.375rem;
 }
 .phase-btns { display: inline-flex; gap: 0.25rem; }
@@ -1482,7 +1482,7 @@ header.top-nav > .region-toggle + .top-actions { margin-left: 0; }
 .fp-card-head strong { color: var(--text); font-size: 0.8125rem; }
 .fp-duty { color: var(--accent); font-weight: 600; }
 .fp-card-body { display: grid; gap: 0.5rem; padding: 0.5rem; }
-.fp-svg { width: 100%; height: auto; display: block; }
+.fp-svg { width: 100%; height: auto; display: block; margin-inline: auto; }
 .fp-region { fill: rgba(255, 255, 255, 0.03); stroke: var(--text3); stroke-width: 0.22; stroke-dasharray: 0.9 0.6; }
 .fp-area { stroke: none; }
 .fp-area.fp-L { fill: var(--fp-L); }

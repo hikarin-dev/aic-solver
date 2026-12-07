@@ -285,10 +285,15 @@ forgeRecipes.forEach(r => {
 
 // Forge layout mode (Advanced Settings): plan forges from the catalog of
 // solved layouts instead of one efficiency number. See _addForgeLayoutBlock
-// in solver_pipeline.js. forgeRegions is how many 65 × 65 forge regions the
-// layouts may use.
+// in solver_pipeline.js. forgeRegions is how many AIC build areas the layouts
+// may use, one layout copy each, taken in the order below.
 let forgeLayoutMode = true;   // new visitors start in layout mode (initialization.json carries fm=1 too)
 let forgeRegions = 1;
+// The AIC build areas in tiles, hard-coded: the 80 × 80 core (usually kept
+// for the main base, so opt-in), then one 65 × 65 and three 50 × 50.
+const FORGE_CORE_REGION = 80;
+const FORGE_OTHER_REGIONS = [65, 50, 50, 50];
+let forgeCoreArea = false;
 // Whole Xiragen: each built forge burns its full 6/min even when part-idle,
 // instead of fuel being pulse-width modulated down to the duty it runs.
 // On by default, as is turning layout mode on (handleForgeLayoutToggle).
@@ -297,13 +302,20 @@ let forgeWholeFuel = true;
 // where it can, leaving one remainder per item (forge_plan.js). Display only:
 // production is the same either way. On by default, like whole Xiragen.
 let forgePureAreas = true;
-const FORGE_REGIONS_MAX = 20;
 function forgeLayoutsAvailable() {
   return !!window.FORGE_LAYOUTS?.layouts?.length && !!window.RECIPES_DB?.forgeArrays;
 }
-function clampForgeRegions(v) {
+function forgeRegionsMax(core = forgeCoreArea) {
+  return FORGE_OTHER_REGIONS.length + (core ? 1 : 0);
+}
+function clampForgeRegions(v, core = forgeCoreArea) {
   const n = Math.round(parseFloat(v));
-  return Number.isFinite(n) ? Math.min(FORGE_REGIONS_MAX, Math.max(1, n)) : 1;
+  return Number.isFinite(n) ? Math.min(forgeRegionsMax(core), Math.max(1, n)) : 1;
+}
+// Side lengths in tiles of the regions in use: 3 is 65, 50, 50, or with the
+// core area on 80, 65, 50.
+function forgeRegionSizes() {
+  return (forgeCoreArea ? [FORGE_CORE_REGION, ...FORGE_OTHER_REGIONS] : FORGE_OTHER_REGIONS).slice(0, forgeRegions);
 }
 // The virtual facility forge products run on in layout mode. One unit is one
 // fully loaded projection area; the layout plan supplies the real forges.
@@ -327,7 +339,7 @@ function clampForgeEff(v) {
 function syncForgeEfficiency() {
   const layout = forgeLayoutMode && forgeLayoutsAvailable();
   const key = layout
-    ? `layout:${forgeRegions}:${forgeWholeFuel ? 'whole' : 'pwm'}:${forgePureAreas ? 'pure' : 'shared'}`
+    ? `layout:${forgeCoreArea ? 'core+' : ''}${forgeRegions}:${forgeWholeFuel ? 'whole' : 'pwm'}:${forgePureAreas ? 'pure' : 'shared'}`
     : forgeEfficiency;
   if (_appliedForgeEff === key) return false;
   const multi = forgeEfficiency > FORGE_EFF.singleMax;
@@ -525,7 +537,7 @@ function _doSave() {
       priceProfile: priceProfileId,
       priceOverrides: Object.fromEntries(priceProfiles.map(p => [p.id, priceOverrides(p.id)])),
       autoSolve, prioritizeUnsellable: prioritizeUnsellableOn(), outpostCost,
-      autoMetaTransfer, roundUpFacilities, forgeEfficiency, forgeLayoutMode, forgeRegions, forgeWholeFuel,
+      autoMetaTransfer, roundUpFacilities, forgeEfficiency, forgeLayoutMode, forgeRegions, forgeCoreArea, forgeWholeFuel,
       forgePureAreas, rebuildPhase, xiraniteAsRaw, defragSources,
       disabledRecipes: [...disabledRecipes],
       rawLimitSchemaVersion: RAW_LIMIT_SCHEMA_VERSION,
@@ -772,6 +784,7 @@ function encodeStateToUrl() {
     if (forgeEfficiency !== FORGE_EFF.default) parts.push('fe=' + forgeEfficiency);
     if (forgeLayoutMode) parts.push('fm=1');
     if (forgeRegions !== 1) parts.push('fr=' + forgeRegions);
+    if (forgeCoreArea) parts.push('fc=1');
     if (!forgeWholeFuel) parts.push('fw=0');
     if (!forgePureAreas) parts.push('fa=0');
 
@@ -860,7 +873,7 @@ function decodeStateFromUrl(hash = location.hash) {
     if (!hash || hash.length <= 1) return false;
     const map = _hashParams(hash);
     // Require at least one recognised side-pane key (also rejects old #s= base64 URLs)
-    if (!map.t && !map.rl && !map.fl && !map.b && !map.dr && !map.dp && !map.pp && !map.pr && map.as === undefined && map.mt === undefined && map.c === undefined && !map.oc && map.fe === undefined && map.fm === undefined && map.fr === undefined && map.fw === undefined && map.fa === undefined) return false;
+    if (!map.t && !map.rl && !map.fl && !map.b && !map.dr && !map.dp && !map.pp && !map.pr && map.as === undefined && map.mt === undefined && map.c === undefined && !map.oc && map.fe === undefined && map.fm === undefined && map.fr === undefined && map.fc === undefined && map.fw === undefined && map.fa === undefined) return false;
 
     // A link without `dr` describes an all-recipes-enabled build, so this has to
     // clear any filter already in effect rather than leave it standing. An index
@@ -911,6 +924,7 @@ function decodeStateFromUrl(hash = location.hash) {
     // Like mt and c: a link without fe describes the default setting.
     forgeEfficiency = map.fe != null ? clampForgeEff(map.fe) : FORGE_EFF.default;
     forgeLayoutMode = map.fm === '1';
+    forgeCoreArea = map.fc === '1';   // before fr: it sets how many regions there are
     forgeRegions = map.fr != null ? clampForgeRegions(map.fr) : 1;
     forgeWholeFuel = map.fw !== '0';
     forgePureAreas = map.fa !== '0';
@@ -970,6 +984,7 @@ function _applyStateSnapshot(s) {
   defragSources = !!s.defragSources;
   forgeEfficiency = s.forgeEfficiency != null ? clampForgeEff(s.forgeEfficiency) : FORGE_EFF.default;
   forgeLayoutMode = !!s.forgeLayoutMode;
+  forgeCoreArea = !!s.forgeCoreArea;
   forgeRegions = s.forgeRegions != null ? clampForgeRegions(s.forgeRegions) : 1;
   forgeWholeFuel = s.forgeWholeFuel !== false;
   forgePureAreas = s.forgePureAreas !== false;
@@ -2032,6 +2047,13 @@ async function loadDefaultProduction() {
   }
 }
 
+// Empties the Production list, and with it any Rebuilding phase.
+function clearProduction() {
+  if (!production.length) return;
+  tempPinnedId = null;
+  _replaceProduction([]);
+}
+
 function addProductionItem(id) {
   if (production.find(p => p.id === id)) return;
   const recipes = recipesByOutput[id] || [];
@@ -2189,7 +2211,12 @@ function renderForgeLayoutControls() {
   const opts = document.getElementById('forge-layout-opts');
   if (opts) opts.hidden = !forgeLayoutMode;
   const regions = document.getElementById('forge-regions');
-  if (regions && document.activeElement !== regions) regions.value = forgeRegions;
+  if (regions) {
+    regions.max = forgeRegionsMax();
+    if (document.activeElement !== regions) regions.value = forgeRegions;
+  }
+  const core = document.getElementById('forge-core-toggle');
+  if (core) core.checked = forgeCoreArea;
   // The same two switches sit in Advanced Settings and the Forge Plan header.
   ['forge-whole-fuel-toggle', 'fp-whole-fuel-toggle'].forEach(id => {
     const whole = document.getElementById(id);
@@ -2243,6 +2270,14 @@ function setForgeRegions(v) {
   if (el) el.value = n;
   if (n === forgeRegions) return;
   forgeRegions = n;
+  _forgeSettingChanged();
+}
+// The core area counts among the regions: 3 with it on is 80, 65 and 50.
+// Turning it off drops the top count (only four areas are left).
+function handleForgeCoreToggle() {
+  forgeCoreArea = !!document.getElementById('forge-core-toggle')?.checked;
+  forgeRegions = clampForgeRegions(forgeRegions);
+  renderForgeLayoutControls();
   _forgeSettingChanged();
 }
 
@@ -3097,6 +3132,7 @@ function saveSnapshot() {
       forgeEfficiency,
       forgeLayoutMode,
       forgeRegions,
+      forgeCoreArea,
       forgeWholeFuel,
       forgePureAreas,
       rebuildPhase,
@@ -3136,6 +3172,7 @@ function loadSnapshot(id) {
   defragSources = !!snap.state.defragSources;
   forgeEfficiency = snap.state.forgeEfficiency != null ? clampForgeEff(snap.state.forgeEfficiency) : FORGE_EFF.default;
   forgeLayoutMode = !!snap.state.forgeLayoutMode;
+  forgeCoreArea = !!snap.state.forgeCoreArea;
   forgeRegions = snap.state.forgeRegions != null ? clampForgeRegions(snap.state.forgeRegions) : 1;
   forgeWholeFuel = snap.state.forgeWholeFuel !== false;
   forgePureAreas = snap.state.forgePureAreas !== false;

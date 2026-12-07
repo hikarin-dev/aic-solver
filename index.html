@@ -148,6 +148,7 @@
             <span class="phase-btns" id="phase-btns"></span>
             <button type="button" class="phase-btn phase-default" onclick="loadDefaultProduction()"
               title="Restore the production targets from the default configuration">Default</button>
+            <button type="button" class="phase-btn" onclick="clearProduction()">Clear</button>
           </div>
           <div id="prod-list"></div>
           <div class="add-row">
@@ -286,10 +287,17 @@
                   <span class="tog-track"></span>
                 </label>
               </span>
+              <span class="prod-option-control forge-core">
+                <span class="prod-option-label" title="Let the forge layouts use the 80 × 80 core area as their first region. Off: it stays free for the main base.">Use core AIC area</span>
+                <label class="tog-wrap" onclick="event.stopPropagation()">
+                  <input type="checkbox" class="tog-cb" id="forge-core-toggle" aria-label="Use core AIC area" onchange="handleForgeCoreToggle()">
+                  <span class="tog-track"></span>
+                </label>
+              </span>
               <span class="forge-layout-actions">
                 <span class="forge-regions-field">
-                  <label class="prod-option-label" for="forge-regions" title="65 × 65 regions the forge layouts may use">Regions</label>
-                  <input type="number" id="forge-regions" class="num-input forge-regions" min="1" max="20" step="1" inputmode="numeric"
+                  <label class="prod-option-label" for="forge-regions" title="Build areas the forge layouts may use, packed several to an area where they fit, taken in order: the 80 × 80 core when it is on, then 65 × 65, then up to three 50 × 50">Regions</label>
+                  <input type="number" id="forge-regions" class="num-input forge-regions" min="1" max="4" step="1" inputmode="numeric"
                     onchange="setForgeRegions(this.value)" onkeydown="if (event.key === 'Enter') this.blur()">
                 </span>
                 <button type="button" class="phase-btn forge-plan-btn" onclick="switchTab('forge')" aria-haspopup="dialog">Forge plan</button>
