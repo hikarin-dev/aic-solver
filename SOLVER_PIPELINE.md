@@ -643,9 +643,10 @@ config the knee is ~10.8 days: 15, 30 or 60 days all give the 10.8-day plan
   plan (2,067 against 2,011 / min on the default config).
 - The Depot value stat (shown to players; "hoard" in the code) is everything banked once
   every slot the plan feeds is full (`fullTotal`), with its peak rate (the
-  first hour) and its average (`fullTotal ÷ fullHours`). Products hoarded at
-  under a thousandth of the fastest one's rate are plan leftovers and are left
-  out.
+  first hour) and its average (`fullTotal ÷ fullHours`). A product that
+  brings the depot under 0.1% of its value a minute (`minor`) is a plan
+  leftover, not a product it makes, and is left out of these, the chart and
+  its tooltip.
 
 With the period off, the depot only limits sales (`cap ÷ T`) and the hoard is
 unlimited, as before the period existed: on the default config every interval

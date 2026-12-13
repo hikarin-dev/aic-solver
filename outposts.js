@@ -269,15 +269,21 @@ function outpostLedger(netRates = summaryNetRates()) {
       fillHours: inflow > 1e-9 && Number.isFinite(room) ? room / (inflow * 60) : Infinity,
     });
   });
+  // A product that brings the depot under 0.1% of its value a minute is a
+  // leftover of the plan, not a product it makes (Xiranite at 0.002 / min,
+  // a century from full beside products that fill in days): `minor`, and
+  // left out of what follows, the chart and its tooltip.
+  let depotMin = 0;
+  items.forEach(i => { depotMin += Math.max(0, i.rate - i.sold) * i.price; });
+  items.forEach(i => {
+    const inflow = Math.max(0, i.rate - i.sold);
+    i.minor = inflow > 1e-9 && inflow * i.price < depotMin * 1e-3;
+  });
   // Left running, every slot the plan feeds fills: all of its room banks, by
-  // the time the slowest fills. A product hoarded at under a thousandth of the
-  // fastest one's rate is a leftover of the plan, not a product it makes
-  // (0.002 / min would take a century to fill), and is left out.
-  let topInflow = 0;
-  items.forEach(i => { topInflow = Math.max(topInflow, i.rate - i.sold); });
+  // the time the slowest fills.
   items.forEach(i => {
     const inflow = i.rate - i.sold;
-    if (!(inflow >= topInflow * 1e-3 && inflow > 1e-9 && i.room > 0 && Number.isFinite(i.room))) return;
+    if (i.minor || !(inflow > 1e-9 && i.room > 0 && Number.isFinite(i.room))) return;
     fullTotal += i.room * i.price;
     fullHours = Math.max(fullHours, i.fillHours);
     peakHr += inflow * i.price * 60;
@@ -900,13 +906,9 @@ function _hoardCeilText() {
 function hoardBands(ledger) {
   const priced = production.filter(p => priceOf(p.id) > 0).map(p => p.id);
   const bands = [];
-  // Leftovers hoarded at under a thousandth of the top rate are left out, as
-  // in the ledger's fullTotal.
-  let topInflow = 0;
-  ledger.items.forEach(i => { topInflow = Math.max(topInflow, i.rate - i.sold); });
   ledger.items.forEach((i, id) => {
     const inflow = Math.max(0, i.rate - i.sold);
-    if (!(inflow > 1e-9) || inflow < topInflow * 1e-3) return;
+    if (!(inflow > 1e-9) || i.minor) return;   // leftovers: see outpostLedger
     // wait: the goods in the slot waiting for the next trip, beside the hoard.
     bands.push({ id, name: itemById[id]?.name || id, color: OP_SERIES[priced.indexOf(id)] || OP_SERIES_OTHER,
       v: inflow * i.price, q: inflow, price: i.price, room: i.room, end: i.fillHours,
@@ -1176,9 +1178,10 @@ function renderHoardPanel() {
   }
   const ceil = document.getElementById('hoard-ceil');
   if (ceil) {
-    const Hp = ledger.planHours, knee = Hp && Hp < H;
-    ceil.textContent = knee ? `full by day ${(Hp / 24).toFixed(1)}` : '';
-    ceil.title = knee ? `Every slot fills by day ${(Hp / 24).toFixed(1)}: a longer period banks no more, so the plan fills them by then` : '';
+    const Hp = ledger.planHours, knee = Hp && Hp < H, F = ledger.fullHours;
+    ceil.textContent = F > 0 ? `full by ${F < 48 ? _opHours(F) : `day ${(F / 24).toFixed(1)}`}` : '';
+    ceil.title = F > 0 ? `Every slot the plan feeds is full after ${_opExact(F)}${knee
+      ? ': a longer period banks no more, so the plan fills them by then' : ''}` : '';
   }
   drawHoardChart(document.getElementById('hoard-side-chart'), ledger);
 }
