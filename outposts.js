@@ -618,7 +618,7 @@ function renderOutpostsTab() {
       onchange="setOutpostHoardOn(this.checked)"><span class="tog-track"></span></span>
     ${H ? `<input type="number" class="num-input op-hoard-num" min="0" step="any" aria-label="Period to maximize, in days"
         value="${_opDays(H)}" onchange="setOutpostHoardDays(this.value)" onkeydown="if (event.key === 'Enter') this.blur()">
-      <em>days${cap ? ` · <span class="op-hoard-ceil">${_hoardCeilText()}</span>` : ''}</em>`
+      <em>days<span class="op-hoard-ceil">${_hoardCeilText()}</span></em>`
       : '<em>Off: the depot keeps everything the outposts don\'t buy, without limit</em>'}
   </div>`;
 
@@ -892,16 +892,10 @@ function _hoardCompact(n) {
   if (a >= 1e6) return `${+(n / 1e6).toFixed(a >= 1e8 ? 0 : a >= 1e7 ? 1 : 2)}M`;
   return _opCompact(n);
 }
-// The fastest a product can be made before its slot overflows in the period.
-function _hoardCeilPerMin(H = hoardPlanHours()) {
-  const cap = regionDepotCap();
-  return cap > 0 && H ? cap / (H * 60) : Infinity;
-}
+// Beside the period, once it is past the knee: when every slot fills.
 function _hoardCeilText() {
   const Hp = hoardPlanHours();
-  if (Hp && Hp < outpostHoardHours) return `every slot fills by day ${(Hp / 24).toFixed(1)}: a longer period banks no more`;
-  const c = _hoardCeilPerMin(Hp);
-  return Number.isFinite(c) ? `a product fills its slot at ${_fmtRate(c)}/min` : '';
+  return Hp && Hp < outpostHoardHours ? ` · every slot fills by day ${(Hp / 24).toFixed(1)}: a longer period banks no more` : '';
 }
 function hoardBands(ledger) {
   const priced = production.filter(p => priceOf(p.id) > 0).map(p => p.id);
@@ -1133,14 +1127,9 @@ function renderHoardPanel() {
   }
   const ceil = document.getElementById('hoard-ceil');
   if (ceil) {
-    const Hp = ledger.planHours, c = _hoardCeilPerMin(Hp);
-    if (Hp && Hp < H) {
-      ceil.textContent = `full by day ${(Hp / 24).toFixed(1)}`;
-      ceil.title = `Every slot fills by day ${(Hp / 24).toFixed(1)}: a longer period banks no more, so the plan fills them by then`;
-    } else {
-      ceil.textContent = Number.isFinite(c) ? `≤ ${_fmtRate(c)}/min each` : '';
-      ceil.title = Number.isFinite(c) ? `Making more than ${_fmtRate(c)}/min of one product fills its depot slot before the period ends` : '';
-    }
+    const Hp = ledger.planHours, knee = Hp && Hp < H;
+    ceil.textContent = knee ? `full by day ${(Hp / 24).toFixed(1)}` : '';
+    ceil.title = knee ? `Every slot fills by day ${(Hp / 24).toFixed(1)}: a longer period banks no more, so the plan fills them by then` : '';
   }
   drawHoardChart(document.getElementById('hoard-side-chart'), ledger);
 }
