@@ -27,8 +27,9 @@
      outpostSellHours  hours between selling trips (sh=)
      outpostHoardHours the hoard period, null when off (hp=, in days; 0 off)
      outpostDepotCaps  per-item depot cap, keyed by region, where changed (dc=)
-     outpostTweaks     per outpost, where changed: the operator's bonus % and
-                       whether Area Defense is complete (ot=)
+     outpostTweaks     per outpost, where changed: the operator's bonus %,
+                       whether Area Defense is complete, and the products it
+                       may not buy (ot=)
    The game's in-dialog "Stock Bill Earning Estimates (hourly avg.)" is the
    base rate × (1 + operator bonus + defense bonus).
 ═══════════════════════════════════════════════ */
@@ -72,7 +73,7 @@ function hoardPlanHours(H = outpostHoardHours) {
   return H && outpostHoardKnee && outpostHoardKnee < H ? outpostHoardKnee : H;
 }
 let outpostDepotCaps = {};   // { regionId: items }
-let outpostTweaks = {};      // { outpostId: { bonus?: %, defense?: bool } }
+let outpostTweaks = {};      // { outpostId: { bonus?: %, defense?: bool, off?: [itemId] } }
 
 function _outpostRegion(regionId) {
   return (typeof priceProfiles !== 'undefined' ? priceProfiles : []).find(p => p.id === regionId) || null;
@@ -102,7 +103,8 @@ function regionDepotCap(regionId = priceProfileId) {
 }
 // The region's outposts with the settings applied: `earns` is the hourly
 // rate into the reserve, `pays` what it can pay an hour at this selling
-// interval.
+// interval, `items` the products it may buy (those the player hasn't turned
+// off), `listed` every product the game lists for it.
 function regionOutposts(regionId = priceProfileId) {
   return (_outpostRegion(regionId)?.outposts || []).map((o, k) => {
     const t = outpostTweaks[o.id] || {};
@@ -110,7 +112,9 @@ function regionOutposts(regionId = priceProfileId) {
     const defenseDone = !!o.defense && t.defense !== false;
     const earns = o.earnPerHour * Math.max(0, 1 + (bonus + (defenseDone ? OUTPOST_DEFENSE_BONUS : 0)) / 100);
     const pays = Math.min(earns, o.reserve / outpostSellHours);
-    return { ...o, k, bonus, defenseDone, earns, pays, fillHours: earns > 0 ? o.reserve / earns : Infinity };
+    const off = new Set(t.off || []);
+    return { ...o, k, bonus, defenseDone, earns, pays, fillHours: earns > 0 ? o.reserve / earns : Infinity,
+      listed: o.items, off, items: o.items.filter(id => !off.has(id)) };
   });
 }
 // What the solver needs (_addOutpostBlock). Per-minute caps: what the depot
@@ -462,6 +466,24 @@ function setOutpostTweak(id, key, value) {
   if (Object.keys(t).length) outpostTweaks[id] = t; else delete outpostTweaks[id];
   _outpostSettingChanged();
 }
+// Whether an outpost may buy a product it lists: off, the solver and the
+// ledger leave it out of that outpost, as if the game didn't list it there.
+function setOutpostItemOn(id, itemId, on) {
+  const t = { ...(outpostTweaks[id] || {}) };
+  const off = new Set(t.off || []);
+  if (on) off.delete(itemId); else off.add(itemId);
+  if (off.size) t.off = [...off].sort(); else delete t.off;
+  if (Object.keys(t).length) outpostTweaks[id] = t; else delete outpostTweaks[id];
+  _outpostSettingChanged();
+}
+// The card's header box: every product it lists on, or every one off.
+function setOutpostAllItems(id, on) {
+  const t = { ...(outpostTweaks[id] || {}) };
+  const listed = (_outpostRegion(priceProfileId)?.outposts || []).find(o => o.id === id)?.items || [];
+  if (on || !listed.length) delete t.off; else t.off = [...listed].sort();
+  if (Object.keys(t).length) outpostTweaks[id] = t; else delete outpostTweaks[id];
+  _outpostSettingChanged();
+}
 function resetOutpostSettings() {
   outpostSellHours = OUTPOST_SELL_HOURS;
   outpostHoardHours = OUTPOST_HOARD_HOURS;
@@ -494,6 +516,7 @@ function applyOutpostState(s) {
     const c = {};
     if (Number.isFinite(t.bonus)) c.bonus = t.bonus;
     if (t.defense === false) c.defense = false;
+    if (Array.isArray(t.off) && t.off.length) c.off = t.off.filter(x => typeof x === 'string');
     if (Object.keys(c).length) outpostTweaks[id] = c;
   });
   _allocMemo = { key: '', value: null };
@@ -516,8 +539,11 @@ function encodeOutpostParams(parts) {
   if (outpostHoardHours !== OUTPOST_HOARD_HOURS) parts.push('hp=' + (outpostHoardHours ? +(outpostHoardHours / 24).toFixed(4) : 0));
   const dc = Object.entries(outpostDepotCaps).map(([id, n]) => `${id}:${n}`);
   if (dc.length) parts.push('dc=' + dc.join(','));
+  // outpost:bonus:0 where Area Defense isn't done:products turned off, as
+  // ids without their "item_" prefix joined by "." (trailing empties dropped).
   const ot = Object.entries(outpostTweaks).map(([id, t]) =>
-    `${id.replace(/^stm_/, '')}:${Number.isFinite(t.bonus) ? t.bonus : ''}:${t.defense === false ? 0 : ''}`);
+    [id.replace(/^stm_/, ''), Number.isFinite(t.bonus) ? t.bonus : '', t.defense === false ? 0 : '',
+      (t.off || []).map(x => x.replace(/^item_/, '')).join('.')].join(':').replace(/:+$/, ''));
   if (ot.length) parts.push('ot=' + ot.join(','));
 }
 // A link's outpost profile: one without these keys describes the defaults.
@@ -528,11 +554,12 @@ function decodeOutpostParams(map) {
     if (id && Number(n) > 0) depotCaps[id] = Number(n);
   });
   (map.ot || '').split(',').filter(Boolean).forEach(seg => {
-    const [id, bonus, def] = seg.split(':');
+    const [id, bonus, def, off] = seg.split(':');
     if (!id) return;
     const t = {};
     if (bonus !== undefined && bonus !== '' && Number.isFinite(parseFloat(bonus))) t.bonus = parseFloat(bonus);
     if (def === '0') t.defense = false;
+    if (off) t.off = off.split('.').filter(Boolean).map(x => x.startsWith('item_') ? x : 'item_' + x);
     if (Object.keys(t).length) tweaks[id.startsWith('stm_') ? id : 'stm_' + id] = t;
   });
   const hp = map.hp == null ? undefined : parseFloat(map.hp) > 0 ? parseFloat(map.hp) * 24 : null;
@@ -659,7 +686,7 @@ function renderOutpostsTab() {
 
   const cards = ledger.outposts.length ? `<div class="fp-cards op-cards">${ledger.outposts.map(o => {
     const share = o.pays > 0 ? Math.min(1, o.soldHr / o.pays) : 0;
-    const goods = o.items.filter(id => itemById[id]).sort((a, b) => priceOf(b) - priceOf(a) || itemById[a].name.localeCompare(itemById[b].name));
+    const goods = o.listed.filter(id => itemById[id]).sort((a, b) => priceOf(b) - priceOf(a) || itemById[a].name.localeCompare(itemById[b].name));
     return `<article class="fp-card op-card">
       <header class="fp-card-head"><strong>${_esc(o.name)}</strong><span>Lv ${o.level}</span></header>
       <div class="fp-card-body">
@@ -683,10 +710,24 @@ function renderOutpostsTab() {
           <div class="op-fill-bar"><i style="width:${(share * 100).toFixed(1)}%"></i></div>
           <span>${fmt(o.soldHr)} <small>of ${fmt(o.pays)} / hr</small></span>
         </div>
+        ${(() => {
+          // Ticked when it buys everything, blank when nothing, mixed between
+          // (set as `indeterminate` once the dialog is drawn; a click on it
+          // ticks them all).
+          const nOn = goods.filter(id => !o.off.has(id)).length;
+          return `<div class="op-goods-head"><label title="Tick or untick every product this outpost buys">
+            <input type="checkbox" class="op-good-cb" ${nOn === goods.length ? 'checked' : ''} ${nOn && nOn < goods.length ? 'data-mixed' : ''}
+              aria-label="${_esc(o.name)}: buys every product" onchange="setOutpostAllItems('${o.id}',this.checked)">
+            <span>Buys</span></label><em>${nOn} of ${goods.length}</em></div>`;
+        })()}
         <ul class="op-goods">${goods.map(id => {
-          const v = o.goods.get(id);
-          return `<li class="${v ? 'on' : ''}">${itemIconHTML(itemById[id])}<span>${_esc(itemById[id].name)}</span>
-            <b>${v ? `${_fmtRate(v)}/min` : priceOf(id)}</b></li>`;
+          const v = o.goods.get(id), off = o.off.has(id);
+          const name = _esc(itemById[id].name);
+          return `<li class="${off ? 'off' : v ? 'on' : ''}"><label title="${off ? `${name} isn't sold here: tick to let this outpost buy it` : `Untick so this outpost doesn't buy ${name}`}">
+            <input type="checkbox" class="op-good-cb" ${off ? '' : 'checked'} aria-label="${o.name ? _esc(o.name) + ' buys ' : ''}${name}"
+              onchange="setOutpostItemOn('${o.id}','${id}',this.checked)">
+            ${itemIconHTML(itemById[id])}<span>${name}</span>
+            <b>${off ? 'off' : v ? `${_fmtRate(v)}/min` : priceOf(id)}</b></label></li>`;
         }).join('')}</ul>
       </div>
     </article>`;
@@ -718,6 +759,7 @@ function renderOutpostsTab() {
         ? `the rest goes to the depot, where each product's slot also holds the goods waiting for the next
       trip. Over ${_opHours(H)} the plan banks the most value it can; output past a full slot is lost.`
         : 'the rest is excess, kept past the depot and counted at its price.'}</p>`;
+  el.querySelectorAll('.op-goods-head input[data-mixed]').forEach(cb => { cb.indeterminate = true; });
   renderOutpostChart(ledger);
   if (H) drawHoardChart(document.getElementById('hoard-chart'), ledger);
 }

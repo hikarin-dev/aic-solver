@@ -571,7 +571,8 @@ function _doSave() {
    ignored); sh, hp, dc and ot are the Outposts settings (outposts.js): hours
    between selling trips, the hoard period in days (0 off; none means 7),
    region:depot cap, and outpost:operator bonus:0 where Area Defense is not
-   done (the outpost id without its stm_ prefix). oc is the fixed outpost bill the summary uses
+   done:products it may not buy (the outpost id without its stm_ prefix, the
+   products without item_, joined by "."). oc is the fixed outpost bill the summary uses
    while outposts are not modelled.
 ═══════════════════════════════════════════════ */
 // Both deferred past loadPrices(), which they need to resolve against:

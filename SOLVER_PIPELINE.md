@@ -570,7 +570,10 @@ defense bonus)` an hour: 20% for an operator with its earning-speed tag, 20%
 for Area Defense won in Auto-Defense (not in the tables; it matches the in-game
 estimates, 42,000 / 27,360 / 33,600 for Wuling's three). Selling every `T`
 hours, it can pay at most `min(rate, reserve cap ÷ T)` an hour. The outposts
-buy only from the depot, which holds `depot cap` of each item.
+buy only from the depot, which holds `depot cap` of each item. A product the
+player unticks on an outpost's card (`outpostTweaks[id].off`, the fourth field
+of `ot=`) is dropped from that outpost's goods in `regionOutposts`, so the
+solver has no sale lane for it there and the ledger doesn't split it there.
 
 What the outposts don't take is the **hoard**. The plan is judged on what the
 depot has banked after a **hoard period** `H` ("Period to maximize" in the UI;
