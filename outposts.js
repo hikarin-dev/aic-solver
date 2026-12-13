@@ -4,18 +4,28 @@
    into a reserve at a steady rate (assets/price.json "outposts", from
    SettlementBasicDataTable at the top level) up to a cap, and pay them out
    for the goods it lists. The player sells every `outpostSellHours` hours,
-   so an outpost pays at most min(rate, reserve cap ÷ that) an hour. Between
-   trips, output piles up in the local depot, which holds `depotItemCap` of
-   each item; past that it is lost.
+   so an outpost pays at most min(rate, reserve cap ÷ that) an hour. The
+   outposts buy only from the local depot, which holds `depotItemCap` of each
+   item.
 
-   The solver models this in _addOutpostBlock (solver_pipeline.js): sales
-   fill the reserves first, and what they cannot take stays in the depot as
-   excess, still counted at its price. The summary, the Outposts dialog and
-   its chart all read one ledger, outpostLedger, so they agree with each
-   other and with the solve.
+   What the outposts don't take is the hoard. With a hoard period of H hours
+   (the game stops production 7 days after you log out), each product's
+   depot slot holds the goods waiting for the next trip plus the hoard, and
+   output past a full slot is lost: the plan fills the outposts first, then
+   banks the most value in the depot by the end of the period. The period is
+   the longest the depot banks for, not a length to spread production over:
+   once every slot can fill sooner, the plan fills them by the shortest period
+   that banks as much (outpostHoardKnee), so a longer period changes nothing.
+   With the period off, the depot is treated as unlimited past what the
+   outposts buy.
+
+   The solver models this in _addOutpostBlock (solver_pipeline.js). The
+   summary, the Outposts dialog and its charts all read one ledger,
+   outpostLedger, so they agree with each other and with the solve.
 
    Settings (Outposts dialog, saved and in links), one set per region:
      outpostSellHours  hours between selling trips (sh=)
+     outpostHoardHours the hoard period, null when off (hp=, in days; 0 off)
      outpostDepotCaps  per-item depot cap, keyed by region, where changed (dc=)
      outpostTweaks     per outpost, where changed: the operator's bonus % and
                        whether Area Defense is complete (ot=)
@@ -31,19 +41,36 @@ const OUTPOST_DEFENSE_BONUS = 20;
 // Default: sell every minute, so no reserve or depot cap binds until the
 // player sets how often they actually sell.
 const OUTPOST_SELL_HOURS = 1 / 60;
+// The hoard period (Period to maximize). Default: the shortest, an hour, so
+// the plan banks value as fast as it can; a longer one (the game stops
+// production 7 days after you log out) spreads it over more products.
+const OUTPOST_HOARD_HOURS = 1;
+const OUTPOST_HOARD_MAX_HOURS = 24 * 3650;
 // Advanced Settings → Model outposts (om=0 when off). Off, the solver and the
 // summary work as they did before outposts were modelled: every product
 // counts at its price and the bill is the fixed outpostCostDefault.
 let outpostsOn = true;
 // Also Advanced Settings, shared, and only while outposts are modelled:
-//   outpostUnique  each product sells to one outpost at most, and an outpost
-//                  takes one product where one fills it (ou=1)
-//   outpostMargin  Minimum viable plan: null off, else the excess allowed past
-//                  the bill, as % of what the outposts pay (mv=N)
-const OUTPOST_MARGIN_DEFAULT = 10;
+//   outpostUnique  each outpost buys one product and each product sells to
+//                  one outpost at most (ou=1); a plan that can't clear every
+//                  outpost that way is unsolvable
 let outpostUnique = false;
-let outpostMargin = null;
 let outpostSellHours = OUTPOST_SELL_HOURS;
+let outpostHoardHours = OUTPOST_HOARD_HOURS;   // null: off
+// The shortest period that banks as much as the set one. Once every slot can
+// fill sooner than the period, a longer one adds nothing but slower products,
+// so the solver plans for this instead (_setHoardPeriod in solver_pipeline.js).
+// Set by each solve; null when the set period is already the shortest.
+let outpostHoardKnee = null;
+function setOutpostHoardKnee(h) { outpostHoardKnee = h > 0 ? h : null; }
+// The hoard chart's height (depot value a minute): what the plan for the
+// shortest period hoards, set by the solver once a model (_hoardPeakMemo).
+let outpostHoardPeak = null;
+function setOutpostHoardPeak(v) { outpostHoardPeak = v > 0 ? v : null; }
+// The period the plan fills its slots over: the set one, or the knee before it.
+function hoardPlanHours(H = outpostHoardHours) {
+  return H && outpostHoardKnee && outpostHoardKnee < H ? outpostHoardKnee : H;
+}
 let outpostDepotCaps = {};   // { regionId: items }
 let outpostTweaks = {};      // { outpostId: { bonus?: %, defense?: bool } }
 
@@ -55,6 +82,17 @@ function clampSellHours(v) {
   // Whole seconds: a link carries hours to 4 decimals, and 0.0167 h should
   // read back as the 1 min it was, not as a custom 1.002 min.
   return Number.isFinite(n) && n > 0 ? Math.round(Math.min(24 * 30, Math.max(1 / 60, n)) * 3600) / 3600 : OUTPOST_SELL_HOURS;
+}
+// The hoard period in hours: null (off) for 0 or "off", the default when
+// unset, else at least an hour, to the second like the selling interval.
+function clampHoardHours(v) {
+  if (v === null || v === 0 || v === '0' || v === 'off') return null;
+  const n = parseFloat(v);
+  return Number.isFinite(n) && n > 0
+    // Whole minutes: a link carries days to 4 decimals, and 0.0417 d should
+    // read back as the hour it was.
+    ? Math.round(Math.min(OUTPOST_HOARD_MAX_HOURS, Math.max(1, n)) * 60) / 60
+    : OUTPOST_HOARD_HOURS;
 }
 // The region's per-item depot cap: the user's, or the game's with every depot
 // node upgraded. 0 when neither is known, which means no cap.
@@ -75,22 +113,26 @@ function regionOutposts(regionId = priceProfileId) {
     return { ...o, k, bonus, defenseDone, earns, pays, fillHours: earns > 0 ? o.reserve / earns : Infinity };
   });
 }
-// What the solver needs (_addOutpostBlock).
+// What the solver needs (_addOutpostBlock). Per-minute caps: what the depot
+// lets the outposts buy of a product each trip (cap ÷ T), and with a hoard
+// period, what it can bank of one over the period (cap ÷ H).
 function outpostModel() {
   const cap = regionDepotCap();
   const outposts = regionOutposts();
+  const H = outpostHoardHours;
   return {
     sellHours: outpostSellHours,
+    hoardHours: H,
+    depotCap: cap,
     itemCapPerMin: cap > 0 ? cap / (outpostSellHours * 60) : Infinity,
-    outposts: outposts.map(o => ({ k: o.k, id: o.id, paysPerHour: o.pays, items: new Set(o.items) })),
+    hoardCapPerMin: cap > 0 && H ? cap / (H * 60) : Infinity,
+    outposts: outposts.map(o => ({ k: o.k, id: o.id, name: o.name, paysPerHour: o.pays, items: new Set(o.items) })),
     unique: outpostUnique,
-    // Excess value allowed a minute past the bill, or null for no limit.
-    marginPerMin: outpostMargin == null ? null
-      : outposts.reduce((s, o) => s + o.pays, 0) / 60 * outpostMargin / 100,
   };
 }
 function outpostSettingsChanged() {
   return outpostSellHours !== OUTPOST_SELL_HOURS
+    || outpostHoardHours !== OUTPOST_HOARD_HOURS
     || Object.keys(outpostDepotCaps).length > 0
     || Object.keys(outpostTweaks).length > 0;
 }
@@ -107,7 +149,7 @@ function summaryNetRates() {
 // Splits what the priced products can credit between the outposts that list
 // them, filling the reserves as far as they go: a small LP, the same choice
 // the solver's sale variables make (with One item per outpost, the same lanes
-// and lane cost too, as a small MIP). Without HiGHS yet, a greedy fill by price.
+// too, as a small MIP). Without HiGHS yet, a greedy fill by price.
 let _allocMemo = { key: '', value: null };
 function _allocateOutposts(goods, outposts) {
   const unique = outpostUnique;
@@ -121,20 +163,20 @@ function _allocateOutposts(goods, outposts) {
   if (lanes.length && typeof isHighsReady === 'function' && isHighsReady()) {
     const constraints = {}, variables = {}, generals = [];
     goods.forEach((g, j) => { constraints[`c${j}`] = { max: g.credit }; });
-    outposts.forEach(o => { constraints[`o${o.k}`] = { max: o.pays / 60 }; });
-    // In the solver a sale gains (outpost weight) × its price over leaving the
-    // product as excess, against a lane cost of outpostItem × the outpost's pay.
-    const gain = Math.max(1, getSolverWeight('outpost'));
-    const laneCost = Math.max(0, getSolverWeight('outpostItem'));
+    outposts.forEach(o => {
+      constraints[`o${o.k}`] = { max: o.pays / 60 };
+      if (unique) constraints[`n${o.k}`] = { max: 1 };
+    });
     lanes.forEach(({ j, o, g }) => {
       const a = `a${o.k}_${j}`;
-      variables[a] = { [`c${j}`]: 1, [`o${o.k}`]: g.price, v: g.price * (unique ? gain : 1) };
+      variables[a] = { [`c${j}`]: 1, [`o${o.k}`]: g.price, v: g.price };
       if (!unique) return;
+      // One item per outpost: one product per outpost, one outpost per product.
       const z = `z${o.k}_${j}`, lane = `l${o.k}_${j}`;
       constraints[lane] = { max: 0 };
       constraints[`u${j}`] = { max: 1 };
       variables[a][lane] = 1;
-      variables[z] = { [lane]: -(o.pays / 60) / g.price, [`u${j}`]: 1, v: -laneCost * o.pays / 60 };
+      variables[z] = { [lane]: -(o.pays / 60) / g.price, [`u${j}`]: 1, [`n${o.k}`]: 1 };
       generals.push(z);
     });
     try {
@@ -152,17 +194,20 @@ function _allocateOutposts(goods, outposts) {
     const left = new Map(goods.map(g => [g.id, g.credit]));
     const room = new Map(outposts.map(o => [o.k, o.pays / 60]));
     const owner = new Map();   // with One item per outpost: item → its outpost
-    // Unique: the biggest outposts choose first, each taking the product that
-    // fills most of it, then the next, until it is full.
+    const served = new Set();  // and the outposts that have their product
+    // Unique: the biggest outposts choose first, each taking the free product
+    // that fills most of it, and only that one.
+    const fills = l => Math.min(l.g.price * l.g.credit, l.o.pays / 60);
     const order = unique
-      ? [...lanes].sort((a, b) => b.o.pays - a.o.pays || b.g.price * b.g.credit - a.g.price * a.g.credit)
+      ? [...lanes].sort((a, b) => b.o.pays - a.o.pays || fills(b) - fills(a))
       : [...lanes].sort((a, b) => b.g.price - a.g.price);
     order.forEach(({ o, g }) => {
-      if (unique && owner.has(g.id) && owner.get(g.id) !== o.k) return;
+      if (unique && (owner.has(g.id) || served.has(o.k))) return;
       const v = Math.min(left.get(g.id), room.get(o.k) / g.price);
       if (!(v > 1e-9)) return;
       sold.set(`${o.k}|${g.id}`, v);
       owner.set(g.id, o.k);
+      served.add(o.k);
       left.set(g.id, left.get(g.id) - v);
       room.set(o.k, room.get(o.k) - v * g.price);
     });
@@ -172,33 +217,70 @@ function _allocateOutposts(goods, outposts) {
 }
 
 // The plan's money, item by item and outpost by outpost.
-//   items: id → { price, rate, credit, overflow, sold, excess, valueHr }
-//     rate     made per minute, after batteries
-//     credit   what reaches a selling trip: the rate, held to depot cap ÷ T
-//     overflow what is lost to a full depot (rate − credit)
-//     sold     sold to outposts; excess = credit − sold stays in the depot
+//   items: id → { price, rate, credit, sold, hoard, lost, excess, valueHr,
+//                 room, fillHours }
+//     rate      made per minute, after batteries
+//     credit    what the outposts can buy: the rate, held to depot cap ÷ T, as
+//               they buy only from the depot
+//     sold      sold to outposts
+//     hoard     banked in the depot: with a hoard period, what its slot can
+//               hold over the period next to the goods waiting for a trip,
+//               (cap − sold·60T) ÷ 60H; without one, all of rate − sold
+//     lost      made past a full slot (hoard period only)
+//     excess    = hoard (the name the summary and older callers use)
+//     valueHr   what it earns an hour: (sold + hoard) at its price
+//     room      the slot left for the hoard, items (Infinity without a cap)
+//     fillHours when the hoard fills that room at the rate it comes in
 //   outposts: regionOutposts() entries + soldHr and goods (id → per minute)
+//   hoardHours (the period set), planHours (what the plan fills its slots
+//   over: the period, or the knee before it), hoardHr (value banked an hour
+//   while filling), hoardTotal (over the period), fullTotal (banked once
+//   every slot the plan feeds is full), fullHours (when the slowest fills)
+//   and peakHr (value banked an hour at the start, before any slot is full)
 function outpostLedger(netRates = summaryNetRates()) {
   if (!outpostsOn) {
     const fixed = Number(outpostCostDefault) || 0;
-    return { items: new Map(), outposts: [], depotCap: 0, capPerMin: Infinity, billHr: fixed, paysHr: fixed };
+    return { items: new Map(), outposts: [], depotCap: 0, capPerMin: Infinity, billHr: fixed, paysHr: fixed,
+      hoardHours: null, planHours: null, hoardHr: 0, hoardTotal: 0, lostHr: 0 };
   }
   const outposts = regionOutposts();
   const cap = regionDepotCap();
-  const capPerMin = cap > 0 ? cap / (outpostSellHours * 60) : Infinity;
+  const T = outpostSellHours, H = outpostHoardHours, Hp = hoardPlanHours(H);
+  const capPerMin = cap > 0 ? cap / (T * 60) : Infinity;
   const goods = production
     .filter(p => priceOf(p.id) > 0 && (netRates[p.id] || 0) >= 5e-4)
     .map(p => ({ id: p.id, price: priceOf(p.id), rate: netRates[p.id], credit: Math.min(netRates[p.id], capPerMin) }));
   const sold = _allocateOutposts(goods, outposts);
   const items = new Map();
+  let hoardHr = 0, lostHr = 0, fullTotal = 0, fullHours = 0, peakHr = 0;
   goods.forEach(g => {
     let s = 0;
     outposts.forEach(o => { s += sold.get(`${o.k}|${g.id}`) || 0; });
     if (g.credit - s < g.credit * 2e-5) s = g.credit;   // 6-digit LP values, as below
+    const inflow = Math.max(0, g.rate - s);
+    const room = cap > 0 ? Math.max(0, cap - s * 60 * T) : Infinity;
+    const hoard = Hp && Number.isFinite(room) ? Math.min(inflow, room / (60 * Hp)) : inflow;
+    const lost = Math.max(0, inflow - hoard);
+    hoardHr += hoard * g.price * 60;
+    lostHr += lost * g.price * 60;
     items.set(g.id, {
-      price: g.price, rate: g.rate, credit: g.credit, overflow: Math.max(0, g.rate - g.credit),
-      sold: s, excess: Math.max(0, g.credit - s), valueHr: g.price * g.credit * 60,
+      price: g.price, rate: g.rate, credit: g.credit, sold: s, hoard, lost, excess: hoard,
+      valueHr: g.price * (s + hoard) * 60, room,
+      fillHours: inflow > 1e-9 && Number.isFinite(room) ? room / (inflow * 60) : Infinity,
     });
+  });
+  // Left running, every slot the plan feeds fills: all of its room banks, by
+  // the time the slowest fills. A product hoarded at under a thousandth of the
+  // fastest one's rate is a leftover of the plan, not a product it makes
+  // (0.002 / min would take a century to fill), and is left out.
+  let topInflow = 0;
+  items.forEach(i => { topInflow = Math.max(topInflow, i.rate - i.sold); });
+  items.forEach(i => {
+    const inflow = i.rate - i.sold;
+    if (!(inflow >= topInflow * 1e-3 && inflow > 1e-9 && i.room > 0 && Number.isFinite(i.room))) return;
+    fullTotal += i.room * i.price;
+    fullHours = Math.max(fullHours, i.fillHours);
+    peakHr += inflow * i.price * 60;
   });
   const posts = outposts.map(o => {
     const mine = new Map();
@@ -217,11 +299,13 @@ function outpostLedger(netRates = summaryNetRates()) {
     items, outposts: posts, depotCap: cap, capPerMin,
     billHr: posts.reduce((s, o) => s + o.soldHr, 0),
     paysHr: posts.reduce((s, o) => s + o.pays, 0),
+    hoardHours: H, planHours: Hp, hoardHr, lostHr, hoardTotal: Hp ? hoardHr * Hp : 0,
+    fullTotal, fullHours, peakHr,
   };
 }
 
-// A summary row's bill per hour: a product's credited value, or the price of
-// what batteries burn beyond it.
+// A summary row's bill per hour: what a product earns (sold and hoarded), or
+// the price of what batteries burn beyond it.
 function summaryRowValueHr(id, net, ledger) {
   if (net > 0) return ledger.items.get(id)?.valueHr ?? priceOf(id) * net * 60;
   return priceOf(id) * net * 60;
@@ -229,7 +313,7 @@ function summaryRowValueHr(id, net, ledger) {
 
 // Income, the outpost bill and the net, as the summary shows them: income is
 // every row's value, the bill is what the outposts take of it, and the net is
-// what is left over as excess stock (less any batteries bought).
+// what is banked in the depot (less any batteries bought).
 function summaryMoney(netRates = summaryNetRates()) {
   const ledger = outpostLedger(netRates);
   const prodIds = new Set(production.map(p => p.id));
@@ -261,22 +345,6 @@ function handleOutpostUniqueToggle() {
   outpostUnique = !!document.getElementById('outpost-unique-toggle')?.checked;
   _outpostSettingChanged();
 }
-function handleOutpostMarginToggle() {
-  const on = !!document.getElementById('outpost-margin-toggle')?.checked;
-  outpostMargin = on ? (_opLastMargin ?? OUTPOST_MARGIN_DEFAULT) : null;
-  syncOutpostsToggle();
-  _outpostSettingChanged();
-}
-let _opLastMargin = null;   // the margin last set, kept while the plan is off
-function clampOutpostMargin(v) {
-  const n = parseFloat(v);
-  return Number.isFinite(n) ? Math.min(1000, Math.max(0, n)) : OUTPOST_MARGIN_DEFAULT;
-}
-function setOutpostMargin(v) {
-  outpostMargin = _opLastMargin = clampOutpostMargin(v);
-  syncOutpostsToggle();
-  _outpostSettingChanged();
-}
 // The Advanced Settings switches, and the Outposts button: all of them apply
 // only while outposts are modelled.
 function syncOutpostsToggle() {
@@ -288,16 +356,41 @@ function syncOutpostsToggle() {
   if (opts) opts.hidden = !outpostsOn;
   const uniq = document.getElementById('outpost-unique-toggle');
   if (uniq) uniq.checked = outpostUnique;
-  const mvTog = document.getElementById('outpost-margin-toggle');
-  if (mvTog) mvTog.checked = outpostMargin != null;
-  const mvField = document.getElementById('outpost-margin-field');
-  if (mvField) mvField.hidden = outpostMargin == null;
-  const mvNum = document.getElementById('outpost-margin');
-  if (mvNum && outpostMargin != null && document.activeElement !== mvNum) mvNum.value = +outpostMargin.toFixed(2);
 }
 function setOutpostSellHours(v) {
   outpostSellHours = clampSellHours(v);
   _outpostSettingChanged();
+}
+
+// The hoard period: a switch, a number of days (the dialog and the side
+// pane), and the charts' handle, which previews a length while dragged and
+// settles it on release (commitHoardDrag).
+let _opLastHoard = null;   // the period last set, kept while it is off
+function setOutpostHoardOn(on) {
+  if (!on && outpostHoardHours) _opLastHoard = outpostHoardHours;
+  outpostHoardHours = on ? (_opLastHoard || OUTPOST_HOARD_HOURS) : null;
+  _outpostSettingChanged();
+}
+function setOutpostHoardDays(v) {
+  const n = parseFloat(v);
+  if (!(n > 0)) { renderOutpostsTab(); renderHoardPanel(); return; }
+  outpostHoardHours = clampHoardHours(n * 24);
+  _outpostSettingChanged();
+}
+// While the handle is dragged: the period follows it and the plan re-solves
+// in place, as a production slider does.
+function previewHoardHours(h) {
+  const next = clampHoardHours(h);
+  if (!next || next === outpostHoardHours) return;
+  outpostHoardHours = next;
+  refreshHoardCharts();
+  if (typeof autoSolveOn === 'function' && autoSolveOn()) _lastInputT = performance.now();
+  runSolverThrottled(true, !autoSolveOn());
+}
+function commitHoardDrag() {
+  _allocMemo = { key: '', value: null };
+  saveState();
+  settleNow();
 }
 
 // The selling-interval control: a pill per common interval, and Custom, which
@@ -365,6 +458,7 @@ function setOutpostTweak(id, key, value) {
 }
 function resetOutpostSettings() {
   outpostSellHours = OUTPOST_SELL_HOURS;
+  outpostHoardHours = OUTPOST_HOARD_HOURS;
   _opSellCustom = false;
   _opSellUnit = null;
   outpostDepotCaps = {};
@@ -378,12 +472,14 @@ function resetOutpostSettings() {
 // Settings. Links carry only what differs from the defaults; outpost ids
 // drop their "stm_" prefix there.
 function outpostStateForSave() {
-  return JSON.parse(JSON.stringify({ sellHours: outpostSellHours, depotCaps: outpostDepotCaps, tweaks: outpostTweaks }));
+  return JSON.parse(JSON.stringify({ sellHours: outpostSellHours, hoardHours: outpostHoardHours, depotCaps: outpostDepotCaps, tweaks: outpostTweaks }));
 }
 function applyOutpostState(s) {
   _opSellCustom = false;
   _opSellUnit = null;
   outpostSellHours = clampSellHours(s?.sellHours);
+  // Saved before the hoard period existed (undefined): the default, an hour.
+  outpostHoardHours = clampHoardHours(s?.hoardHours);
   outpostDepotCaps = {};
   Object.entries(s?.depotCaps || {}).forEach(([id, n]) => { if (Number(n) > 0) outpostDepotCaps[id] = Number(n); });
   outpostTweaks = {};
@@ -396,22 +492,22 @@ function applyOutpostState(s) {
   });
   _allocMemo = { key: '', value: null };
 }
-// The shared switches (om, ou, mv), for saved state and links.
+// The shared switches (om, ou), for saved state and links. The retired
+// Minimum viable plan (mv=, outpostMargin) is ignored where old ones have it.
 function outpostOptionsForSave() {
-  return { outpostsOn, outpostUnique, outpostMargin };
+  return { outpostsOn, outpostUnique };
 }
 function applyOutpostOptions(s) {
   outpostsOn = s?.outpostsOn !== false;
   outpostUnique = !!s?.outpostUnique;
-  outpostMargin = s?.outpostMargin == null || s.outpostMargin === '' ? null : clampOutpostMargin(s.outpostMargin);
-  if (outpostMargin != null) _opLastMargin = outpostMargin;
   _allocMemo = { key: '', value: null };
 }
 function encodeOutpostParams(parts) {
   if (!outpostsOn) parts.push('om=0');
   if (outpostUnique) parts.push('ou=1');
-  if (outpostMargin != null) parts.push('mv=' + +outpostMargin.toFixed(2));
   if (outpostSellHours !== OUTPOST_SELL_HOURS) parts.push('sh=' + +outpostSellHours.toFixed(4));
+  // In days; 0 is off.
+  if (outpostHoardHours !== OUTPOST_HOARD_HOURS) parts.push('hp=' + (outpostHoardHours ? +(outpostHoardHours / 24).toFixed(4) : 0));
   const dc = Object.entries(outpostDepotCaps).map(([id, n]) => `${id}:${n}`);
   if (dc.length) parts.push('dc=' + dc.join(','));
   const ot = Object.entries(outpostTweaks).map(([id, t]) =>
@@ -433,7 +529,8 @@ function decodeOutpostParams(map) {
     if (def === '0') t.defense = false;
     if (Object.keys(t).length) tweaks[id.startsWith('stm_') ? id : 'stm_' + id] = t;
   });
-  return { sellHours: map.sh, depotCaps, tweaks };
+  const hp = map.hp == null ? undefined : parseFloat(map.hp) > 0 ? parseFloat(map.hp) * 24 : null;
+  return { sellHours: map.sh, hoardHours: hp, depotCaps, tweaks };
 }
 
 /* ── Dialog ───────────────────────────────────────────────────────────── */
@@ -483,7 +580,6 @@ function renderOutpostsTab() {
   const region = _outpostRegion(priceProfileId);
   const baseCap = Number(region?.depotItemCap) || 0;
   const cap = regionDepotCap();
-  const overflowHr = [...ledger.items.values()].reduce((s, i) => s + i.overflow * i.price * 60, 0);
   const shortHr = Math.max(0, paysHr - billHr);
 
   const T = outpostSellHours;
@@ -515,23 +611,44 @@ function renderOutpostsTab() {
     ${fillNote}
   </div>`;
 
+  const H = outpostHoardHours;
+  const hoard = `<div class="op-field op-hoard-set">
+    <span title="The stretch of time the plan banks the most it can over, from what the outposts don't buy. The game stops production 7 days after you log out. Each product's slot holds the depot cap, so output past a full slot is lost: a longer period spreads the plan over more products, each made more slowly, until every slot can fill: past that, the plan fills them as soon as it can and a longer period changes nothing. Depot value counts everything banked once every slot the plan feeds is full, past the period too.">Period to maximize</span>
+    <span class="tog-wrap"><input type="checkbox" class="tog-cb" aria-label="Period to maximize" ${H ? 'checked' : ''}
+      onchange="setOutpostHoardOn(this.checked)"><span class="tog-track"></span></span>
+    ${H ? `<input type="number" class="num-input op-hoard-num" min="0" step="any" aria-label="Period to maximize, in days"
+        value="${_opDays(H)}" onchange="setOutpostHoardDays(this.value)" onkeydown="if (event.key === 'Enter') this.blur()">
+      <em>days${cap ? ` · <span class="op-hoard-ceil">${_hoardCeilText()}</span>` : ''}</em>`
+      : '<em>Off: the depot keeps everything the outposts don\'t buy, without limit</em>'}
+  </div>`;
+
   const settings = `<div class="op-settings">
     ${sell}
     <label class="op-field"><span>Depot cap per item</span>
       <input type="text" inputmode="numeric" class="num-input op-cap" value="${cap ? cap.toLocaleString('en') : ''}" placeholder="No cap"
         onchange="setRegionDepotCap(this.value)" onkeydown="if (event.key === 'Enter') this.blur()">
       ${baseCap && cap !== baseCap ? `<em>game: ${baseCap.toLocaleString('en')}</em>` : ''}</label>
+    ${hoard}
   </div>`;
 
   const stats = `<div class="fp-stats">
     <div class="fp-stat"><span>Outposts pay</span><strong>${fmt(paysHr)}</strong><em>stock bills / hr</em></div>
     <div class="fp-stat"><span>Sold to them</span><strong class="${shortHr > 1 ? 'op-warn' : ''}">${fmt(billHr)}</strong>
       <em>${shortHr > 1 ? `${fmt(shortHr)} / hr left in reserves` : 'every reserve emptied'}</em></div>
-    <div class="fp-stat"><span>Excess stock</span><strong>${fmt(netHr)}</strong><em>${outpostMargin == null
-      ? 'value / hr left in the depot'
-      : `aiming for ${fmt(paysHr * outpostMargin / 100)}, a ${+outpostMargin.toFixed(2)}% margin`}</em></div>
-    <div class="fp-stat"><span>Lost to a full depot</span><strong class="${overflowHr > 1 ? 'op-warn' : ''}">${fmt(overflowHr)}</strong>
-      <em>value / hr${cap ? '' : ' (no cap)'}</em></div>
+    ${H && ledger.fullHours > 0
+      // The plan aims at the period, but the slots it feeds keep filling past
+      // it: the stat is everything banked once they are all full, and the
+      // average rate over the time that takes.
+      ? `<div class="fp-stat"><span>Depot value</span><strong>${_hoardCompact(ledger.fullTotal)}</strong>
+          <em>stock bills banked once every slot fills, in ${_opHours(ledger.fullHours)}: peak ${fmt(ledger.peakHr)} / hr, average ${fmt(ledger.fullTotal / ledger.fullHours)} / hr${ledger.lostHr > 1
+            ? `, <span class="op-warn">${fmt(ledger.lostHr)} / hr lost to full slots</span>` : ''}</em></div>`
+      : H
+      ? `<div class="fp-stat"><span>Depot value</span><strong>${_hoardCompact(ledger.hoardTotal)}</strong>
+          <em>stock bills banked in ${_opHours(ledger.planHours)}${ledger.planHours < H ? ', every slot full' : ''} (${fmt(ledger.hoardHr)} / hr)${ledger.lostHr > 1
+            ? `, <span class="op-warn">${fmt(ledger.lostHr)} / hr lost to full slots</span>` : ''}</em></div>`
+      : `<div class="fp-stat"><span>Excess stock</span><strong>${fmt(netHr)}</strong><em>value / hr not sold to outposts</em></div>`}
+    <div class="fp-stat"><span>Outposts can buy</span><strong>${Number.isFinite(ledger.capPerMin) && ledger.capPerMin < 1e6 ? _fmtRate(ledger.capPerMin) : 'any'}</strong>
+      <em>${cap ? `of each product / min: the depot holds ${cap.toLocaleString('en')} a trip` : 'no depot cap'}</em></div>
   </div>`;
 
   const cards = ledger.outposts.length ? `<div class="fp-cards op-cards">${ledger.outposts.map(o => {
@@ -570,28 +687,33 @@ function renderOutpostsTab() {
   }).join('')}</div>` : '<div class="empty-state">This region has no outposts in the game data</div>';
 
   const rows = [...ledger.items.entries()];
+  const rate = v => v > 1e-9 ? _fmtRate(v) : '—';
   const table = rows.length ? `<table class="fp-table op-table">
     <thead><tr><th>Product</th><th class="op-num">Made / min</th><th class="op-num">To outposts</th>
-      <th class="op-num">Excess</th><th class="op-num">Over depot cap</th><th class="op-num">Depot fills in</th></tr></thead>
-    <tbody>${rows.map(([id, i]) => {
-      const fill = i.excess > 1e-9 && cap ? cap / (i.excess * 60) : Infinity;
-      return `<tr><td><span class="fp-prod">${itemIconHTML(itemById[id])}${_esc(itemById[id]?.name || id)}</span></td>
+      ${H ? '<th class="op-num">To depot</th><th class="op-num">Lost</th><th class="op-num">Slot full after</th>'
+        : '<th class="op-num">Excess</th>'}</tr></thead>
+    <tbody>${rows.map(([id, i]) => `<tr><td><span class="fp-prod">${itemIconHTML(itemById[id])}${_esc(itemById[id]?.name || id)}</span></td>
         <td class="op-num">${_fmtRate(i.rate)}</td>
-        <td class="op-num">${i.sold > 1e-9 ? _fmtRate(i.sold) : '—'}</td>
-        <td class="op-num">${i.excess > 1e-9 ? _fmtRate(i.excess) : '—'}</td>
-        <td class="op-num ${i.overflow > 1e-6 ? 'op-warn' : ''}">${i.overflow > 1e-6 ? _fmtRate(i.overflow) : '—'}</td>
-        <td class="op-num">${_opTime(fill)}</td></tr>`;
-    }).join('')}</tbody></table>` : '';
+        <td class="op-num">${rate(i.sold)}</td>
+        <td class="op-num">${rate(i.hoard)}</td>
+        ${H ? `<td class="op-num${i.lost > 1e-9 ? ' op-warn' : ''}">${rate(i.lost)}</td>
+          <td class="op-num">${Number.isFinite(i.fillHours) ? _opTime(i.fillHours) : '—'}</td>` : ''}</tr>`).join('')}</tbody></table>` : '';
 
   el.innerHTML = `${settings}${stats}
+    ${H ? `<section class="op-section"><h3 class="op-h">Depot value</h3>
+      <div id="hoard-chart" class="op-chart hoard-chart" data-variant="full"></div></section>` : ''}
     <section class="op-section"><h3 class="op-h">Over time</h3><div id="outpost-chart" class="op-chart"></div></section>
     ${table ? `<section class="op-section"><h3 class="op-h">Depot</h3>${table}</section>` : ''}
     <section class="op-section"><h3 class="op-h">Outposts</h3>${cards}</section>
     <p class="fp-note">Earns is the game's hourly estimate: the base rate plus the operator's bonus and the Area Defense
       bonus. Selling every ${_opHours(outpostSellHours)}, an outpost pays what its reserve gathered since the last trip,
-      and the depot must hold everything made between trips. The solver sells to the outposts first and leaves
-      the rest in the depot as excess, counted at its price.</p>`;
+      and buys only what the depot holds: at most its cap of each product a trip. The solver sells to the
+      outposts first; ${H
+        ? `the rest goes to the depot, where each product's slot also holds the goods waiting for the next
+      trip. Over ${_opHours(H)} the plan banks the most value it can; output past a full slot is lost.`
+        : 'the rest is excess, kept past the depot and counted at its price.'}</p>`;
   renderOutpostChart(ledger);
+  if (H) drawHoardChart(document.getElementById('hoard-chart'), ledger);
 }
 
 /* ── Chart: depot stock and outpost reserves over a few selling trips ─── */
@@ -753,4 +875,284 @@ function drawOutpostChart() {
       tip.style.top = `${e.clientY - hb.top + 12}px`;
     });
   });
+}
+
+/* ── Hoard: what the depot banks over the hoard period ─────────────────── */
+// Each product the outposts don't fully take is a band: its height the value
+// it adds to the depot a minute (bills/min), ending when its slot is full.
+// Bands stack longest-lasting at the bottom, so the top outline is the
+// depot's value a minute, stepping down as slots fill. The area left of the
+// handle (the hoard period) is the hoard; dragging the handle sets the period
+// and re-solves in place. The dialog draws it in full; the side pane
+// ("Hoard" panel) draws only the outline.
+function _opDays(h) { return +(h / 24).toFixed(2); }
+// A hoard total to three figures: 18.9M, 4.32M, 512K.
+function _hoardCompact(n) {
+  const a = Math.abs(n);
+  if (a >= 1e6) return `${+(n / 1e6).toFixed(a >= 1e8 ? 0 : a >= 1e7 ? 1 : 2)}M`;
+  return _opCompact(n);
+}
+// The fastest a product can be made before its slot overflows in the period.
+function _hoardCeilPerMin(H = hoardPlanHours()) {
+  const cap = regionDepotCap();
+  return cap > 0 && H ? cap / (H * 60) : Infinity;
+}
+function _hoardCeilText() {
+  const Hp = hoardPlanHours();
+  if (Hp && Hp < outpostHoardHours) return `every slot fills by day ${(Hp / 24).toFixed(1)}: a longer period banks no more`;
+  const c = _hoardCeilPerMin(Hp);
+  return Number.isFinite(c) ? `a product fills its slot at ${_fmtRate(c)}/min` : '';
+}
+function hoardBands(ledger) {
+  const priced = production.filter(p => priceOf(p.id) > 0).map(p => p.id);
+  const bands = [];
+  ledger.items.forEach((i, id) => {
+    const inflow = Math.max(0, i.rate - i.sold);
+    if (!(inflow > 1e-9)) return;
+    bands.push({ id, name: itemById[id]?.name || id, color: OP_SERIES[priced.indexOf(id)] || OP_SERIES_OTHER,
+      v: inflow * i.price, end: i.fillHours });
+  });
+  return bands.sort((a, b) => (b.end - a.end) || (b.v - a.v));
+}
+// Depot value a minute at `t` hours, and the value banked by then.
+function _hoardAt(bands, t) {
+  let rate = 0, banked = 0;
+  bands.forEach(b => {
+    if (b.end > t) rate += b.v;
+    banked += b.v * 60 * Math.min(t, b.end);
+  });
+  return { rate, banked };
+}
+// The axis: 30 days, or longer for a longer period. Held while dragging so
+// the plot doesn't rescale under the pointer.
+function _hoardAxisHours(host, H) {
+  return host._axis || Math.max(720, Math.ceil((H * 1.25) / 24) * 24);
+}
+// Dragged to a length: whole hours up to 2 days, then tenths of a day.
+function _hoardSnap(h) {
+  return h < 48 ? Math.max(1, Math.round(h)) : Math.round(h / 2.4) * 2.4;
+}
+function _opDayTick(h) {
+  return h < 48 ? `${+h.toFixed(1)}h` : `${+(h / 24).toFixed(1)}d`;
+}
+
+let _hoardObserver = null;
+function drawHoardChart(host, ledger = outpostLedger()) {
+  const H = outpostHoardHours;
+  if (!host || !H) return;
+  const compact = host.dataset.variant === 'side';
+  const bands = hoardBands(ledger);
+  const axis = _hoardAxisHours(host, H);
+  const W = Math.max(compact ? 160 : 320, Math.round(host.clientWidth || (compact ? 260 : 640)));
+  const M = compact ? { l: 4, r: 6, t: 16, b: 16 } : { l: 52, r: 14, t: 22, b: 24 };
+  const PH = compact ? 56 : 170;
+  const total = bands.reduce((s, b) => s + b.v, 0);
+  // One height for every period: the shortest period's peak.
+  const scale = Math.max(total, outpostHoardPeak || 0);
+  const yTicks = compact ? [0] : _opTicks(scale || 1);
+  const top = (compact ? scale : yTicks[yTicks.length - 1]) || 1;
+  const plotW = W - M.l - M.r;
+  const x = h => M.l + Math.min(1, Math.max(0, h / axis)) * plotW;
+  const y = v => M.t + (1 - v / top) * PH;
+  host._geom = { M, plotW, axis };
+
+  // The outline: depot value a minute, stepping down as each slot fills.
+  const asc = [...bands].sort((a, b) => a.end - b.end);
+  let cur = total, d = `M${x(0).toFixed(1)},${y(cur).toFixed(1)}`;
+  for (const b of asc) {
+    if (!(b.end < axis)) break;
+    d += ` H${x(b.end).toFixed(1)} V${y(cur - b.v).toFixed(1)}`;
+    cur -= b.v;
+  }
+  d += ` H${x(axis).toFixed(1)}`;
+  const area = `${d} V${y(0).toFixed(1)} H${x(0).toFixed(1)} Z`;
+  const hx = x(H);
+
+  let body = '';
+  if (compact) {
+    body = `<clipPath id="hoard-clip-side"><rect x="${M.l}" y="0" width="${(hx - M.l).toFixed(1)}" height="${M.t + PH}"/></clipPath>
+      <path class="hoard-area hoard-after" d="${area}"/>
+      <path class="hoard-area" d="${area}" clip-path="url(#hoard-clip-side)"/>
+      <path class="hoard-outline" d="${d}"/>
+      <line class="op-grid" x1="${M.l}" x2="${W - M.r}" y1="${y(0)}" y2="${y(0)}"/>
+      <text class="op-axis" x="${M.l}" y="${M.t + PH + 12}">0</text>
+      <text class="op-axis" x="${W - M.r}" y="${M.t + PH + 12}" text-anchor="end">${_opDayTick(axis)}</text>`;
+  } else {
+    let base = 0;
+    const rects = bands.map(b => {
+      const y1 = y(base + b.v), h = Math.max(0, y(base) - y1);
+      base += b.v;
+      const end = Math.min(b.end, axis);
+      const inW = Math.max(0, x(Math.min(H, end)) - M.l);
+      const outW = end > H ? x(end) - hx : 0;
+      return `<rect class="hoard-band" style="fill:${b.color}" x="${M.l}" y="${y1.toFixed(1)}" width="${inW.toFixed(1)}" height="${h.toFixed(1)}"/>`
+        + (outW > 0 ? `<rect class="hoard-band hoard-after" style="fill:${b.color}" x="${hx.toFixed(1)}" y="${y1.toFixed(1)}" width="${outW.toFixed(1)}" height="${h.toFixed(1)}"/>` : '');
+    }).join('');
+    const grid = yTicks.map(v => `<line class="op-grid" x1="${M.l}" x2="${W - M.r}" y1="${y(v)}" y2="${y(v)}"/>
+      <text class="op-axis" x="${M.l - 6}" y="${y(v) + 3}" text-anchor="end">${_opCompact(v)}</text>`).join('');
+    const xTicks = _opTicks(axis / 24, Math.max(3, Math.floor(plotW / 80))).filter(v => v <= axis / 24 + 1e-9)
+      .map(v => `<text class="op-axis" x="${x(v * 24)}" y="${M.t + PH + 16}" text-anchor="middle">${+v.toFixed(1)}d</text>`).join('');
+    body = `${grid}${rects}<path class="hoard-outline" d="${d}"/>${xTicks}`;
+  }
+  const Hp = ledger.planHours;
+  // The period, then the depot's value once every slot is full (as the stat).
+  const full = ledger.fullHours > 0
+    ? ` · ${_hoardCompact(ledger.fullTotal)} once full (day ${(ledger.fullHours / 24).toFixed(1)})`
+    : ` · ${_hoardCompact(ledger.hoardTotal)} banked${Hp && Hp < H ? ` · full by day ${(Hp / 24).toFixed(1)}` : ''}`;
+  const label = compact ? `${_opDays(H)} d` : `${_opDays(H)} days${full}`;
+  const anchor = hx > W - M.r - 90 ? 'end' : 'start';
+  const handle = `<g class="hoard-handle">
+      <line x1="${hx.toFixed(1)}" x2="${hx.toFixed(1)}" y1="${M.t - 4}" y2="${M.t + PH}"/>
+      <rect class="hoard-grip" x="${(hx - 4).toFixed(1)}" y="${M.t - 10}" width="8" height="12" rx="2"/>
+      <text class="hoard-label" x="${(hx + (anchor === 'start' ? 8 : -8)).toFixed(1)}" y="${M.t - 1}" text-anchor="${anchor}">${label}</text>
+    </g>`;
+  const legend = compact || !bands.length ? ''
+    : `<div class="fp-legend op-legend">${bands.map(b => `<span><i style="background:${b.color}"></i>${_esc(b.name)}</span>`).join('')}</div>`;
+  const caption = compact ? '' : `<figcaption><strong>Depot value / min</strong><span>${bands.length
+    ? `each band ends when that product's slot is full · drag to set the period to maximize`
+    : 'the outposts take everything made: nothing goes to the depot'}</span></figcaption>`;
+  host.innerHTML = `<figure class="op-panel">${caption}${legend}
+    <svg class="op-svg hoard-svg" width="${W}" height="${M.t + PH + M.b}" viewBox="0 0 ${W} ${M.t + PH + M.b}" role="img"
+      aria-label="Depot value a minute over time; the period to maximize is ${_opDays(H)} days">
+      ${body}${handle}
+      <line class="op-cross" x1="0" x2="0" y1="${M.t}" y2="${M.t + PH}" hidden/>
+      <rect class="op-hit hoard-hit" x="${M.l}" y="${M.t - 12}" width="${plotW}" height="${PH + 12}"/>
+    </svg></figure>${compact ? '' : '<div class="op-tip" hidden></div>'}`;
+  host._bands = bands;
+  _bindHoardChart(host);
+  if (!_hoardObserver && typeof ResizeObserver !== 'undefined') {
+    _hoardObserver = new ResizeObserver(entries => entries.forEach(e => {
+      // The dialog's chart is rebuilt with the dialog: let go of the old one.
+      if (!e.target.isConnected) { _hoardObserver.unobserve(e.target); return; }
+      const w = Math.round(e.contentRect.width);
+      if (w && w !== e.target._w) { e.target._w = w; if (!e.target._drag) drawHoardChart(e.target); }
+    }));
+  }
+  if (_hoardObserver && !host._observed) { _hoardObserver.observe(host); host._observed = true; }
+}
+
+// The handle follows the pointer anywhere on the plot; the host keeps the
+// pointer while its SVG is redrawn under it.
+function _bindHoardChart(host) {
+  if (host._bound) return;
+  host._bound = true;
+  const hoursAt = e => {
+    const { M, plotW, axis } = host._geom || {};
+    if (!plotW) return null;
+    const px = e.clientX - host.querySelector('svg').getBoundingClientRect().left;
+    return Math.max(0, Math.min(1, (px - M.l) / plotW)) * axis;
+  };
+  host.addEventListener('pointerdown', e => {
+    if (!e.target.closest?.('.hoard-hit, .hoard-handle') || e.button !== 0) return;
+    e.preventDefault();
+    host._drag = true;
+    host._axis = _hoardAxisHours(host, outpostHoardHours);
+    try { host.setPointerCapture(e.pointerId); } catch (err) {}
+    _dragging = true;
+    clearTimeout(_controlSolveTimer); _controlSolveTimer = null;
+    clearTimeout(_settleTimer);
+    host.classList.add('dragging');
+    const h = hoursAt(e);
+    if (h != null) previewHoardHours(_hoardSnap(h));
+  });
+  host.addEventListener('pointermove', e => {
+    if (host._drag) {
+      const h = hoursAt(e);
+      if (h != null) previewHoardHours(_hoardSnap(h));
+      return;
+    }
+    _hoardTip(host, e, hoursAt(e));
+  });
+  const end = () => {
+    if (!host._drag) return;
+    host._drag = false;
+    host._axis = null;
+    host.classList.remove('dragging');
+    _dragging = false;
+    commitHoardDrag();
+  };
+  host.addEventListener('pointerup', end);
+  host.addEventListener('pointercancel', end);
+  host.addEventListener('pointerleave', () => {
+    const tip = host.querySelector('.op-tip');
+    if (tip) tip.hidden = true;
+    host.querySelector('.op-cross')?.setAttribute('hidden', '');
+  });
+}
+function _hoardTip(host, e, t) {
+  const tip = host.querySelector('.op-tip');
+  const cross = host.querySelector('.op-cross');
+  if (!tip || t == null || !e.target.closest?.('.hoard-hit')) {
+    if (tip) tip.hidden = true;
+    cross?.setAttribute('hidden', '');
+    return;
+  }
+  const { M, plotW, axis } = host._geom;
+  const bands = host._bands || [];
+  const { rate, banked } = _hoardAt(bands, t);
+  const px = M.l + (t / axis) * plotW;
+  cross.removeAttribute('hidden'); cross.setAttribute('x1', px); cross.setAttribute('x2', px);
+  const live = bands.filter(b => b.end > t).sort((a, b) => b.v - a.v);
+  tip.innerHTML = `<b>${_opHours(t)}</b>
+    <span><i style="background:transparent"></i>Depot value<em>${fmt(rate)} / min</em></span>
+    <span><i style="background:transparent"></i>Banked by then<em>${_hoardCompact(banked)}</em></span>
+    ${live.map(b => `<span><i style="background:${b.color}"></i>${_esc(b.name)}<em>${fmt(b.v)} / min</em></span>`).join('')}`;
+  tip.hidden = false;
+  const hb = host.getBoundingClientRect();
+  const left = e.clientX - hb.left + 14, tw = tip.offsetWidth;
+  tip.style.left = `${Math.min(left, hb.width - tw - 4)}px`;
+  tip.style.top = `${e.clientY - hb.top + 12}px`;
+}
+
+// The side pane's Hoard panel: shown while outposts are modelled with a
+// hoard period.
+function renderHoardPanel() {
+  const panel = document.getElementById('panel-hoard');
+  if (!panel) return;
+  const H = outpostHoardHours;
+  const on = outpostsOn && !!H;
+  panel.hidden = !on;
+  if (!on) return;
+  const ledger = outpostLedger();
+  const num = document.getElementById('hoard-days');
+  if (num && document.activeElement !== num) num.value = _opDays(H);
+  const total = document.getElementById('hoard-total');
+  if (total) {
+    const full = ledger.fullHours > 0;
+    total.textContent = _hoardCompact(full ? ledger.fullTotal : ledger.hoardTotal);
+    total.title = full
+      ? `Stock bills in the depot once every slot the plan feeds is full, by day ${(ledger.fullHours / 24).toFixed(1)}`
+      : 'Stock bills banked over the period';
+  }
+  const rates = document.getElementById('hoard-rates');
+  if (rates) {
+    const full = ledger.fullHours > 0;
+    rates.hidden = !full;
+    if (full) rates.innerHTML = `<span title="Banked an hour at the start, before any slot is full">peak <b>${fmt(ledger.peakHr)}</b> / hr</span>
+      <span title="The value once every slot is full, over the ${_opHours(ledger.fullHours)} that takes">average <b>${fmt(ledger.fullTotal / ledger.fullHours)}</b> / hr</span>`;
+  }
+  const ceil = document.getElementById('hoard-ceil');
+  if (ceil) {
+    const Hp = ledger.planHours, c = _hoardCeilPerMin(Hp);
+    if (Hp && Hp < H) {
+      ceil.textContent = `full by day ${(Hp / 24).toFixed(1)}`;
+      ceil.title = `Every slot fills by day ${(Hp / 24).toFixed(1)}: a longer period banks no more, so the plan fills them by then`;
+    } else {
+      ceil.textContent = Number.isFinite(c) ? `≤ ${_fmtRate(c)}/min each` : '';
+      ceil.title = Number.isFinite(c) ? `Making more than ${_fmtRate(c)}/min of one product fills its depot slot before the period ends` : '';
+    }
+  }
+  drawHoardChart(document.getElementById('hoard-side-chart'), ledger);
+}
+// Both hoard charts, with the numbers beside them: during a drag (the period
+// moves before the plan catches up) and after each in-place solve.
+function refreshHoardCharts() {
+  renderHoardPanel();
+  const host = document.getElementById('hoard-chart');
+  if (!host || !document.getElementById('page-outposts')?.classList.contains('open')) return;
+  drawHoardChart(host);
+  const num = document.querySelector('#outpost-view .op-hoard-num');
+  if (num && document.activeElement !== num && outpostHoardHours) num.value = _opDays(outpostHoardHours);
+  const ceil = document.querySelector('#outpost-view .op-hoard-ceil');
+  if (ceil) ceil.textContent = _hoardCeilText();
 }

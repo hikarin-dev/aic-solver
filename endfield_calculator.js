@@ -566,11 +566,12 @@ function _doSave() {
    pp is the active price profile and pr its edits against the bundled prices,
    as item:price, with item:- for a bundled item that was removed. Only the
    active profile travels; a link with pp but no pr means its bundled prices.
-   om=0 turns Model outposts off, ou=1 sells each product to one outpost at
-   most, and mv=N plans the minimum viable build with an N% margin; sh, dc and ot are the Outposts settings
-   (outposts.js): hours between selling trips, region:depot cap, and
-   outpost:operator bonus:0 where Area Defense is not done (the outpost id
-   without its stm_ prefix). oc is the fixed outpost bill the summary uses
+   om=0 turns Model outposts off and ou=1 has each outpost buy one product and
+   each product sell to one outpost (mv, the retired Minimum viable plan, is
+   ignored); sh, hp, dc and ot are the Outposts settings (outposts.js): hours
+   between selling trips, the hoard period in days (0 off; none means 7),
+   region:depot cap, and outpost:operator bonus:0 where Area Defense is not
+   done (the outpost id without its stm_ prefix). oc is the fixed outpost bill the summary uses
    while outposts are not modelled.
 ═══════════════════════════════════════════════ */
 // Both deferred past loadPrices(), which they need to resolve against:
@@ -876,8 +877,8 @@ function _decodePanels(map) {
   if (map.pu !== undefined) panels.prioritizeUnsellable = map.pu === '1';
   panels.autoMetaTransfer = map.mt === '1';
   panels.rebuildPhase = rebuildPhaseByNo(map.rp)?.phase ?? null;
-  // The region's outpost profile, like mt: a link without sh, dc or ot has
-  // the defaults. Without oc the fixed bill is left as it is.
+  // The region's outpost profile, like mt: a link without sh, hp, dc or ot
+  // has the defaults. Without oc the fixed bill is left as it is.
   panels.outposts = decodeOutpostParams(map);
   if (map.oc != null) panels.outpostCost = parseFloat(map.oc) || 0;
   return panels;
@@ -888,7 +889,7 @@ function decodeStateFromUrl(hash = location.hash) {
     if (!hash || hash.length <= 1) return false;
     const map = _hashParams(hash);
     // Require at least one recognised side-pane key (also rejects old #s= base64 URLs)
-    if (!map.t && !map.rl && !map.fl && !map.b && !map.dr && !map.dp && !map.pp && !map.pr && map.as === undefined && map.mt === undefined && map.c === undefined && !map.oc && !map.om && !map.ou && !map.mv && !map.sh && !map.dc && !map.ot && map.fe === undefined && map.fm === undefined && map.fr === undefined && map.fc === undefined && map.fw === undefined && map.fa === undefined) return false;
+    if (!map.t && !map.rl && !map.fl && !map.b && !map.dr && !map.dp && !map.pp && !map.pr && map.as === undefined && map.mt === undefined && map.c === undefined && !map.oc && !map.om && !map.ou && !map.sh && map.hp === undefined && !map.dc && !map.ot && map.fe === undefined && map.fm === undefined && map.fr === undefined && map.fc === undefined && map.fw === undefined && map.fa === undefined) return false;
 
     // A link without `dr` describes an all-recipes-enabled build, so this has to
     // clear any filter already in effect rather than leave it standing. An index
@@ -944,9 +945,9 @@ function decodeStateFromUrl(hash = location.hash) {
     forgeWholeFuel = map.fw !== '0';
     forgePureAreas = map.fa !== '0';
     syncForgeEfficiency();
-    // Like fe: a link without om has outposts modelled; without ou or mv,
-    // those two options are off.
-    applyOutpostOptions({ outpostsOn: map.om !== '0', outpostUnique: map.ou === '1', outpostMargin: map.mv });
+    // Like fe: a link without om has outposts modelled; without ou, One item
+    // per outpost is off.
+    applyOutpostOptions({ outpostsOn: map.om !== '0', outpostUnique: map.ou === '1' });
     applyOutpostState(panels.outposts);
     if (panels.outpostCost != null) outpostCostDefault = panels.outpostCost;
 
@@ -2888,6 +2889,10 @@ function computeSummary() {
   // A settled solve persists the final slider state. Intermediate pointer
   // positions do not need to churn the persistence debounce timer.
   if (!liveUpdate) { saveState(); refreshOutpostsIfOpen(); }
+  // The hoard charts follow every solve, in place during a drag too.
+  if (typeof refreshHoardCharts === 'function') {
+    if (liveUpdate) refreshHoardCharts(); else renderHoardPanel();
+  }
 }
 
 /* ═══════════════════════════════════════════════
@@ -2917,11 +2922,6 @@ function buildSumTotalRows(totals) {
   }).join('');
 }
 
-// A product's rate, plus what it makes past the depot cap where a full depot
-// loses some of it between selling trips (outposts.js).
-function _sumOverflowText(overflow) {
-  return overflow > 5e-4 ? `(${_fmtRate(overflow)} lost to a full depot)` : '';
-}
 function renderSummaryTable(netRates, incremental = false) {
   const el = document.getElementById('summary-body');
   const batRateMap = Object.fromEntries(powerBatteries.map(pb => [pb.matId, pb.rate]));
@@ -2959,7 +2959,6 @@ function renderSummaryTable(netRates, incremental = false) {
     if (Math.abs(net) < 5e-4 && !(batRate > 0)) return;
     const it = itemById[p.id]; if (!it) return;
     const ihr = summaryRowValueHr(p.id, net, ledger);
-    const overflow = net > 0 ? ledger.items.get(p.id)?.overflow || 0 : 0;
     let statusIcon = p.locked
       ? `<i data-lucide="lock" class="status-icon" style="color:var(--locked);"></i>`
       : p.optimized ? `<i data-lucide="badge-check" class="status-icon" style="color:var(--positive);"></i>` : '';
@@ -2967,11 +2966,10 @@ function renderSummaryTable(netRates, incremental = false) {
     const rateSpan = batRate > 0
       ? `<span class="summary-rate-primary">${_fmtRate(p.rate || 0)}</span><span class="summary-rate-battery" style="color:var(--text3);margin-left:0.3em;">(-${_fmtRate(batRate)})</span>`
       : `<span class="summary-rate-primary">${_fmtRate(net)}</span>`;
-    const overSpan = `<span class="summary-rate-over">${_sumOverflowText(overflow)}</span>`;
-    rows.push({ id: p.id, it, ihr, overflow, displayRate: batRate > 0 ? p.rate || 0 : net, batRate, perMinCell: `<span class="per-min-wrap">${iconOrPlaceholder}${rateSpan}${overSpan}</span>` });
+    rows.push({ id: p.id, it, ihr, displayRate: batRate > 0 ? p.rate || 0 : net, batRate, perMinCell: `<span class="per-min-wrap">${iconOrPlaceholder}${rateSpan}</span>` });
   });
   batOnlyRows.forEach(({ it, net, ihr }) => {
-    rows.push({ id: it.id, it, ihr, overflow: 0, displayRate: net, batRate: 0, perMinCell: `<span class="per-min-wrap"><span class="status-icon status-icon-placeholder"></span><span class="summary-rate-primary">${_fmtRate(net)}</span></span>` });
+    rows.push({ id: it.id, it, ihr, displayRate: net, batRate: 0, perMinCell: `<span class="per-min-wrap"><span class="status-icon status-icon-placeholder"></span><span class="summary-rate-primary">${_fmtRate(net)}</span></span>` });
   });
   // The workspace stats bar shows these on every tab (usage_views.js).
   _lastSummaryTotals = { income: totalIhr, bill: billHr, net: netHr };
@@ -2999,8 +2997,6 @@ function renderSummaryTable(netRates, incremental = false) {
       if (rate) rate.textContent = _fmtRate(row.displayRate);
       const battery = rateCells.get(row.id)?.querySelector('.summary-rate-battery');
       if (battery) battery.textContent = `(-${_fmtRate(row.batRate)})`;
-      const over = rateCells.get(row.id)?.querySelector('.summary-rate-over');
-      if (over) over.textContent = _sumOverflowText(row.overflow);
       const bill = billCells.get(row.id);
       if (bill) {
         bill.textContent = fmt(row.ihr);

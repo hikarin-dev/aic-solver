@@ -411,6 +411,14 @@ writes the averages into the assets:
     recovers `bipolar-12` + `bipolar-8`, +124,013 at 12.03/Xiragen, over
     `bipolar-12` + `bipolar-6`, +123,907 at 11.98.
 
+  "No lower" and "rises" are judged to within what HiGHS's 6-digit values
+  can tell apart: 1e-5 of the sum of the objective terms' sizes
+  (`_forgeObjectiveNoise`), not of the score. With outposts modelled, sales
+  and costs largely cancel, and two equal plans read up to 0.03 apart on a
+  score of ~20,900; a 1e-7 tolerance turned those merges down, so the
+  Wuling default kept 2 × `bipolar-1` + `bipolar-4` + `bipolar-12` with the
+  model on but `bipolar-6` + `bipolar-12` with it off.
+
   The starting copies are always the fallback, so this only keeps or
   improves. It replaced a MILP that minimised arrays at the pick's fuel: that
   ran to its 0.5 s cap on every settled solve and improved nothing on the
@@ -561,42 +569,113 @@ An outpost earns stock bills into its reserve at `base × (1 + operator bonus +
 defense bonus)` an hour: 20% for an operator with its earning-speed tag, 20%
 for Area Defense won in Auto-Defense (not in the tables; it matches the in-game
 estimates, 42,000 / 27,360 / 33,600 for Wuling's three). Selling every `T`
-hours, it can pay at most `min(rate, reserve cap ÷ T)` an hour. Output piles up
-in the depot between trips, so an item credits at most `depot cap ÷ T`; the
-rest is lost.
+hours, it can pay at most `min(rate, reserve cap ÷ T)` an hour. The outposts
+buy only from the depot, which holds `depot cap` of each item.
+
+What the outposts don't take is the **hoard**. The plan is judged on what the
+depot has banked after a **hoard period** `H` ("Period to maximize" in the UI;
+`outpostHoardHours`, per region; `hp=<days>` in links, `hp=0` off, none = the
+default, an hour: the shortest, where the plan banks value as fast as it can.
+The game stops production 7 days after you log out, the figures below use 7
+days). A product's slot holds
+the goods waiting for the next trip (up to `os·60T`) plus the hoard
+(`xs·60H`); output past a full slot is lost.
 
 ```
 sold_X:  net output(X) − bu_X − Σ_k os_k_X − xs_X ≥ 0
 bcap_X:  bu_X ≤ battery burn(X)
-dcap_X:  Σ_k os_k_X + xs_X ≤ depot cap ÷ (60·T)        (per minute)
-opr_k:   Σ_X price(X)·os_k_X ≤ pays(k) ÷ 60            (bills per minute)
+dcap_X:  Σ_k os_k_X·(T ÷ H) + xs_X ≤ depot cap ÷ (60·H)   (hoard period)
+         Σ_k os_k_X ≤ depot cap ÷ (60·T)                   (period off)
+opr_k:   Σ_X price(X)·os_k_X ≤ pays(k) ÷ 60               (bills per minute)
 
 value:   os_k_X → price·(1 + W_outpost)   xs_X → price   bu_X → price·(2 + W_outpost)
 ```
 
-`os_k_X` is X sold to outpost k (only for goods k lists), `xs_X` is X left in
-the depot as excess stock. `W_outpost` (`weights.outpost`, 10) makes a sale
-count more than excess, so the plan empties every reserve before it builds up
-stock, and excess still decides between plans that empty them equally. `bu_X`
-covers what power batteries burn (they are not in the LP), ahead of any sale;
-a shortfall is still allowed and billed at the price in the summary. A meta
-import of X feeds `sold_X` too. Pinned targets are included: their output is
-fixed, but where it sells still takes up reserves.
+`os_k_X` is X sold to outpost k (only for goods k lists), `xs_X` is X
+hoarded. `W_outpost` (`weights.outpost`, 10) makes a sale count more than the
+hoard, so the plan clears every reserve before it hoards, and the hoard still
+decides between plans that clear them equally. The slack in `sold_X` is the
+output lost past a full slot. `bu_X` covers what power batteries burn (they
+are not in the LP), ahead of any sale; a shortfall is still allowed and billed
+at the price in the summary. A meta import of X feeds `sold_X` too. Pinned
+targets are included: their output is fixed, but where it sells still takes
+up reserves.
 
-Because both sales and excess count at their price, selling often enough that
-no cap binds gives the same plan as before outposts were modelled: on the
-default config "every minute" reproduces it exactly. At 24 hours Heavy
-Xiranite is held to 62.5/min and the plan spreads into Pyrrolite Part and SC
-Wuling Battery; at 96 hours the reserve caps bind too (7.7M ÷ 96 = 80,208/hr).
+The period sets the fastest a product is worth making: `cap ÷ 60H`, 8.93/min
+at 7 days in Wuling (7.94 in Valley IV). A longer period flattens the plan over
+more products; a shorter one lets fewer run faster. On the default Wuling
+config (selling every minute): 3 days banks 8.75M with Hetonite Part at
+18/min; 7 days banks 18.9M with four products at 8.93/min; 21 days banks
+23.7M with seven products at 2.98/min. Products that come in on whole forge
+copies can still run a little past their slot (SC Wuling Battery at 9.41 of
+8.93 at 7 days): that sliver is lost, with no better use of the raw.
+
+The period is the longest the depot banks for, not a length to spread
+production over. Past the **knee**, the shortest period whose plan fills every
+slot, a longer period banks the same total and only makes each product slower,
+so runSolver plans for the knee instead (`outpostHoardKnee`). On the default
+config the knee is ~10.8 days: 15, 30 or 60 days all give the 10.8-day plan
+(23.67M, every product at ~5.8/min, every slot full by day 10.8).
+
+- After the main solve at `H`, `_hoardAllFull` checks that every product made
+  fills its slot. If one is left part-empty, `H` is short of the knee and
+  nothing changes.
+- Otherwise the knee is bisected on the relaxed LP (whole buildings relaxed,
+  One item per outpost's lanes kept; ~17 ms a probe). A probe passes when it
+  sells as much and banks as much as the plan at `H` (`_hoardScore`). The hoard
+  of the relaxed LP never shrinks with a longer period, so bisection is sound.
+  Each Metastorage transfer is tried too: the transfer that fills the slots
+  soonest need not be the one picked at `H`.
+- The exact solve confirms the knee (the settled solve with polish, or the
+  quick one in a drag frame), or a step later (×1.01, 1.03, 1.08) if whole
+  buildings need it. Failing all of these, the plan stays at `H`.
+- `_hoardKneeMemo` keeps the knee for the model it was found on (the model with
+  its dcap rows at `H = 1`), so a later solve, or a drag past the knee, plans
+  for it straight away. The first search costs ~2–3 s on a settled solve.
+- `_setHoardPeriod` rewrites the dcap rows for a period. The ledger and the
+  charts fill the slots over `hoardPlanHours()`: the period, or the knee
+  before it.
+- `_hoardPeakMemo` gives the Depot value chart one height for every period:
+  once a model (same key as the knee memo), the relaxed LP at `H = 1` hour,
+  each Metastorage transfer tried, and the most it hoards a minute
+  (`setOutpostHoardPeak`). A longer period only tightens the dcap rows, so no
+  period's plan stands taller; the relaxed bound sits a few % over the exact
+  plan (2,067 against 2,011 / min on the default config).
+- The Depot value stat (shown to players; "hoard" in the code) is everything banked once
+  every slot the plan feeds is full (`fullTotal`), with its peak rate (the
+  first hour) and its average (`fullTotal ÷ fullHours`). Products hoarded at
+  under a thousandth of the fastest one's rate are plan leftovers and are left
+  out.
+
+With the period off, the depot only limits sales (`cap ÷ T`) and the hoard is
+unlimited, as before the period existed: on the default config every interval
+up to 3 days gives the same production and the same 223,603.5 / 102,960.0 /
++120,643.5. Past ~3 days the reserve caps bind too (Sky King's 3.2M ÷ 96 h =
+33,600/hr instead of 42,000), and the bill drops.
 
 The summary does not read the solve's sale variables. It recomputes the split
-from the final rates (`outpostLedger`: a small LP over the goods' credited
-rates and the outposts' pay, memoised), so pinAll solves and battery edits
-show the same numbers: **Income** is every product's credited value, the
-**Outpost bill** what the outposts take of it (with "of N" when reserves are
-left unspent), and **Net profit** the excess left in the depot. The Outposts
-dialog shows the same ledger, a per-product depot table, and a chart that
-simulates the depot and the reserves over a few trips from empty.
+from the final rates (`outpostLedger`: a small LP over what the depot can
+offer of each good, `min(rate, cap ÷ T)`, and the outposts' pay, memoised;
+then each product's hoard, `min(rate − sold, (cap − sold·60T) ÷ 60H)`), so
+pinAll solves and battery edits show the same numbers: **Income** is what
+each product earns, sold and hoarded (not what is lost), the **Outpost bill**
+what the outposts take (with "of N" when reserves are left unspent), and
+**Net profit** the hoard's value an hour. The Outposts dialog shows the same
+ledger: the hoard over the period, a per-product depot table (sold, hoarded,
+lost, when the slot fills), and two charts.
+
+- **Hoard** (`drawHoardChart`): depot value a minute over time. Each hoarded
+  product is a band, its height the value it adds a minute, ending when its
+  slot fills; bands stack longest-lasting at the bottom, so the outline steps
+  down as slots fill. The area left of the handle is the hoard. Dragging the
+  handle (anywhere on the plot) previews the period and re-solves in place
+  (`previewHoardHours` → `runSolverThrottled`), and releasing it runs the
+  settled solve (`commitHoardDrag` → `settleNow`). The axis spans 30 days, or
+  1.25 × the period, and holds still during a drag. The side pane's **Hoard**
+  panel draws the outline alone with the same handle, beside the period box,
+  the hoard total and the per-product ceiling.
+- **Over time**: simulates the depot and the reserves over a few trips from
+  empty.
 
 The settings are per region: they travel in the region's side pane
 (`captureRegionPanels`) with its production and limits. **Model outposts** in
@@ -604,29 +683,23 @@ Advanced Settings (`outpostsOn`, `om=0` in links when off) turns the block
 off: no target is sold, every priced target earns at its price as before, and
 the summary bills the region's fixed `outpostCostDefault` (`oc=`).
 
-Two more switches under it, shared like the rest of Advanced Settings:
+One more switch under it, shared like the rest of Advanced Settings:
 
-- **One item per outpost** (`outpostUnique`, `ou=1`): each product sells to
-  one outpost at most. Binary `opz_k_X` opens a lane (`one_X`: Σ_k ≤ 1;
-  `lane_k_X`: os ≤ pays ÷ price × opz), and each open lane costs
-  `weights.outpostItem` (0.05) × what that outpost pays, so an outpost takes a
-  second product only when one would leave its reserve over ~0.5% short or
-  cost more than 5% of its pay in excess. The forge polish
-  (`_forgeImproveCopies`) holds the lanes the solve chose (`_fixOutpostLanes`);
-  left free they made each of its re-solves ~5× slower. The summary's split
-  (`_allocateOutposts`) solves the same lanes as a small MIP.
-- **Minimum viable plan** (`outpostMargin`, `mv=N`): a `margin` row caps the
-  excess credited at N% of what the outposts pay, so output past the bill and
-  the margin earns nothing, and `_addRawUseCost` charges `weights.raw` (10)
-  per whole raw limit drawn: limited raws on their `raw_X` rows, Xiranite from
-  Forge against `forgeXiraniteCap()`, other unlimited raws per unit at the
-  median limit. The plan then fills the outposts and the margin and draws as
-  little of the limits as it can. The weights treat every limit alike, so
-  the raw that earns the most per share of its limit goes first (on the
-  default config Xiranite from Forge stays at its cap). On the
-default Wuling config it costs about 0.25–0.4 s a solve, almost all of it in
-the forge-layout pass (`_forgeImproveCopies` runs more rounds on the plan it
-gives); with forge layouts off it is about 0.1 s.
+- **One item per outpost** (`outpostUnique`, `ou=1`): each outpost buys one
+  product at most and each product sells to one outpost at most (x, y, z;
+  never a, a, b or ab, cd). Binary `opz_k_X` opens a lane (`one_X`: Σ_k ≤ 1;
+  `onek_k`: Σ_X ≤ 1; `lane_k_X`: os ≤ pays ÷ price × opz). It is a hard
+  rule: after the solve, `_outpostsLeftShort` reads the sales, and if any
+  reserve is left short (past 1e-4 of what it pays) the plan is unsolvable
+  and the log names the outpost, e.g. "Sky King Flats Construction Site can't
+  be cleared by one product: best is Hetonite Part at 960K of 3.2M a trip"
+  (20,000 depot cap, selling weekly). Without the switch, the plan clears
+  what it can. The forge polish (`_forgeImproveCopies`) holds the lanes the
+  solve chose (`_fixOutpostLanes`); left free they made each of its re-solves
+  ~5× slower. The summary's split (`_allocateOutposts`) solves the same lanes
+  as a small MIP.
+
+The retired **Minimum viable plan** (`mv=`) is ignored in old links and saves.
 
 ### Surplus variables
 
@@ -935,7 +1008,7 @@ null || !isFinite(mx)` — NOT `!mx`. Zero is a valid upper bound (facility
 | Understand battery display               | `computeSummary` in `endfield_calculator.js`                |
 | Change facility/power counting            | `buildPlanAggregates` in `solver_pipeline.js`                |
 | Change automatic Metastorage selection    | `_metastorageCandidates` + Phase 3 in `solver_pipeline.js`    |
-| Change how outposts pay / the depot cap   | `_addOutpostBlock` in `solver_pipeline.js`, settings and ledger in `outposts.js` |
+| Change how outposts pay / the depot / hoard | `_addOutpostBlock` in `solver_pipeline.js`, settings and ledger in `outposts.js` |
 
 ---
 

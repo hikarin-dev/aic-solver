@@ -161,6 +161,28 @@
         </div>
       </div>
 
+      <!-- HOARD: what the depot banks over the hoard period (outposts.js).
+           Shown while outposts are modelled with a hoard period. -->
+      <div class="panel" id="panel-hoard" hidden>
+        <div class="panel-head" onclick="togglePanel('panel-hoard')">
+          <span class="panel-title" title="What the depot banks, after the outposts are cleared: the plan banks the most it can over the period to maximize">Depot value</span>
+          <span class="pill" id="hoard-total" title="Stock bills in the depot once every slot the plan feeds is full">0</span>
+          <button class="collapse-btn" title="Collapse"><span class="chevron">▼</span></button>
+        </div>
+        <div class="panel-body">
+          <div class="hoard-side-row">
+            <label class="prod-option-label" for="hoard-days" title="The stretch of time the plan banks the most it can over">Period to maximize</label>
+            <input type="number" id="hoard-days" class="num-input hoard-days" min="0" step="any" inputmode="decimal"
+              onchange="setOutpostHoardDays(this.value)" onkeydown="if (event.key === 'Enter') this.blur()">
+            <span class="prod-option-label">days</span>
+            <span class="hoard-ceil" id="hoard-ceil"></span>
+          </div>
+          <div class="hoard-side-rates" id="hoard-rates" hidden></div>
+          <div id="hoard-side-chart" class="hoard-chart hoard-side-chart" data-variant="side"
+            title="Depot value a minute: drag to set the period to maximize"></div>
+        </div>
+      </div>
+
       <!-- RAW RESOURCE LIMITS -->
       <div class="panel collapsed" id="panel-res">
         <div class="panel-head" onclick="togglePanel('panel-res')">
@@ -325,7 +347,7 @@
           </div>
           <div class="prod-options-row prod-options-combined">
             <span class="prod-option-control">
-              <span class="prod-option-label" title="Sell to the outposts as the game does: each pays from a reserve that fills over time and buys only its own goods, and the depot holds at most its cap of each item between selling trips (set in Outposts). Off: every product counts at its price and the outpost bill is a fixed number you enter.">Model outposts</span>
+              <span class="prod-option-label" title="Sell to the outposts as the game does: each pays from a reserve that fills over time and buys only its own goods from the depot. What they don't buy goes to the depot: over the period to maximize (an hour by default, set in Outposts) the plan banks the most value it can, with each product's depot slot holding at most its cap. Off: every product counts at its price and the outpost bill is a fixed number you enter.">Model outposts</span>
               <label class="tog-wrap" onclick="event.stopPropagation()">
                 <input type="checkbox" class="tog-cb" id="outposts-toggle" aria-label="Model outposts" onchange="handleOutpostsToggle()">
                 <span class="tog-track"></span>
@@ -335,26 +357,11 @@
           <div id="outpost-opts" class="outpost-opts">
             <div class="prod-options-row prod-options-combined">
               <span class="prod-option-control">
-                <span class="prod-option-label" title="No product sells to two outposts. Each outpost takes a single product where one can fill its reserve, and more only where it can't.">One item per outpost</span>
+                <span class="prod-option-label" title="Each outpost buys a single product and no product sells to two outposts. If one product can't clear an outpost's reserve, the plan is unsolvable and the solver log names the outpost.">One item per outpost</span>
                 <label class="tog-wrap" onclick="event.stopPropagation()">
                   <input type="checkbox" class="tog-cb" id="outpost-unique-toggle" aria-label="One item per outpost" onchange="handleOutpostUniqueToggle()">
                   <span class="tog-track"></span>
                 </label>
-              </span>
-            </div>
-            <div class="prod-options-row prod-options-combined">
-              <span class="prod-option-control">
-                <span class="prod-option-label" title="Fill the outposts' reserves plus a margin of excess stock, as a share of what they pay, and use as little of the raw resource limits as that allows. Output past the margin earns nothing.">Minimum viable plan</span>
-                <label class="tog-wrap" onclick="event.stopPropagation()">
-                  <input type="checkbox" class="tog-cb" id="outpost-margin-toggle" aria-label="Minimum viable plan" onchange="handleOutpostMarginToggle()">
-                  <span class="tog-track"></span>
-                </label>
-              </span>
-              <span class="outpost-margin-field" id="outpost-margin-field" hidden>
-                <label class="prod-option-label" for="outpost-margin">Margin</label>
-                <input type="number" id="outpost-margin" class="num-input outpost-margin" min="0" step="any" inputmode="decimal"
-                  onchange="setOutpostMargin(this.value)" onkeydown="if (event.key === 'Enter') this.blur()">
-                <span class="prod-option-label">% of the bill</span>
               </span>
             </div>
           </div>

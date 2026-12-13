@@ -646,22 +646,31 @@ function _addDepotSupply(constraints, variables, targetId = null) {
 }
 
 // _addOutpostBlock: where a priced product's value comes from (outposts.js
-// holds the settings and the same model for the summary and the chart).
+// holds the settings and the same model for the summary and the charts).
 //
 // Each outpost earns stock bills into a reserve at a steady rate and pays them
 // out for the goods it lists. Selling every T hours, it can pay at most
 // min(rate, reserve cap ÷ T) an hour. A product's output is either sold to an
-// outpost that lists it (os_k_X) or left in the depot as excess (xs_X); both
-// count at its price, and a sale counts (1 + outpost weight) times over, so
-// the plan fills the reserves first and builds up excess second. Output piles
-// up in the depot between trips, and past its per-item cap it is lost: what
-// a product credits is held to cap ÷ T. Output beyond what it credits earns
-// nothing, and the facilities that make it cost, so the plan stops short of
-// it unless a pin asks for it.
+// outpost that lists it (os_k_X) or hoarded in the depot (xs_X); both count
+// at its price, and a sale counts (1 + outpost weight) times over, so the
+// plan clears the reserves first and hoards second. The outposts buy only
+// from the depot, which holds its per-item cap.
+//
+// With a hoard period of H hours, a product's slot holds the goods waiting for
+// the next trip (up to os·60T) and the hoard banked over the period (xs·60H),
+// so output past a full slot is lost (the slack in sold_X). Without one, the
+// depot only limits sales, and the hoard is unlimited.
+//
+// The period is the longest the depot banks for. Past the shortest period
+// whose plan banks as much (the knee), a longer one only spreads the same
+// full slots over slower products, so runSolver plans for the knee instead
+// (_setHoardPeriod, _hoardAllFull). Returns what that needs: { T, H, cap,
+// items, osByItem }, or null without a hoard period.
 //
 //   sold_X:  net output(X) − bu_X − Σ_k os_k_X − xs_X ≥ 0
 //   bcap_X:  bu_X ≤ battery burn(X)
-//   dcap_X:  Σ_k os_k_X + xs_X ≤ depot cap ÷ T            (per minute)
+//   dcap_X:  Σ_k os_k_X · T/H + xs_X ≤ depot cap ÷ 60H    (hoard period)
+//            Σ_k os_k_X ≤ depot cap ÷ 60T                 (none)
 //   opr_k:   Σ_X price(X) · os_k_X ≤ bills the outpost pays (per minute)
 //
 // Power batteries are not in the LP: the summary subtracts what they burn from
@@ -669,39 +678,34 @@ function _addDepotSupply(constraints, variables, targetId = null) {
 // price. bu_X is the burn covered from output, worth a little more than a sale
 // so output covers the burn first; a shortfall stays possible, as before.
 //
-// One item per outpost (Advanced Settings): a product sells to one outpost at
-// most. opz_k_X ∈ {0,1} opens the lane; Σ_k opz_k_X ≤ 1. Each open lane costs
-// outpostItem × what that outpost pays, so an outpost is served by one product
-// unless that leaves its reserve short (a sale counts outpost weight times the
-// penalty's scale) or costs more than that in excess.
+// One item per outpost (Advanced Settings): each outpost buys one product at
+// most and each product sells to one outpost at most (x, y, z; never a, a, b
+// or ab, cd). opz_k_X ∈ {0,1} opens the lane. A plan that leaves any reserve
+// short this way is unsolvable: runSolver checks the sales afterwards
+// (_outpostsLeftShort) and reports the outpost.
 //
-//   one_X:   Σ_k opz_k_X ≤ 1
+//   one_X:    Σ_k opz_k_X ≤ 1
+//   onek_k:   Σ_X opz_k_X ≤ 1
 //   lane_k_X: os_k_X − (pays_k ÷ price) · opz_k_X ≤ 0
 //
 // The forge polish (_forgeImproveCopies) keeps the lanes the solve chose.
-//
-// Minimum viable plan (Advanced Settings): excess counts only up to a margin of
-// N% of what the outposts pay, so past the bill and the margin more output
-// earns nothing, and the raw-use cost (_addRawUseCost) trims it back.
-//
-//   margin:  Σ_X price(X) · xs_X ≤ N% · Σ_k pays_k + Σ_X price(X) · 0.001
 function _addOutpostBlock(constraints, variables, generals, soldIds, netTermsByItem, drainTermsByItem) {
   const model = typeof outpostModel === 'function' ? outpostModel() : null;
+  const info = { T: model?.sellHours, H: model?.hoardHours, cap: model?.depotCap, items: [], osByItem: new Map() };
   const W = 1 + Math.max(0, getSolverWeight('outpost'));
   const outposts = model?.outposts || [];
-  const capPerMin = model?.itemCapPerMin;
-  const lanePenalty = Math.max(0, getSolverWeight('outpostItem'));
-  // Rates are kept to 3 decimals, and rounding them can take a plan that meets
-  // the bill exactly to just under it (102,959.4 of 102,960 at 0%). So the
-  // margin also allows one rate step (0.001/min) of every product sold: a
-  // surplus of a few bills an hour, never a shortfall.
-  if (model?.marginPerMin != null) {
-    const step = [...soldIds].reduce((s, iid) => s + priceOf(iid) * 1e-3, 0);
-    constraints.margin = { max: model.marginPerMin + step };
-  }
+  const finite = v => Number.isFinite(v) && v < 1e6;
+  const hoard = !!model?.hoardHours && finite(model.hoardCapPerMin);
+  const capPerMin = hoard ? model.hoardCapPerMin : model?.itemCapPerMin;
+  // A sale's share of the slot, against the hoard's: it waits up to T, the
+  // hoard builds over H.
+  const saleShare = hoard ? model.sellHours / model.hoardHours : 1;
   const burn = new Map((typeof powerBatteries !== 'undefined' ? powerBatteries : [])
     .map(pb => [pb.matId, Math.max(0, Number(pb.rate) || 0)]));
-  outposts.forEach(o => { constraints[`opr_${o.k}`] = { max: o.paysPerHour / 60 }; });
+  outposts.forEach(o => {
+    constraints[`opr_${o.k}`] = { max: o.paysPerHour / 60 };
+    if (model.unique) constraints[`onek_${o.k}`] = { max: 1 };
+  });
   soldIds.forEach(iid => {
     const price = priceOf(iid);
     const row = `sold_${iid}`;
@@ -713,54 +717,91 @@ function _addOutpostBlock(constraints, variables, generals, soldIds, netTermsByI
       constraints[`bcap_${iid}`] = { max: burn.get(iid) };
       variables[`bu_${iid}`] = { [row]: -1, [`bcap_${iid}`]: 1, value: price * (W + 1) };
     }
-    const cap = Number.isFinite(capPerMin) && capPerMin < 1e6 ? `dcap_${iid}` : null;
+    const cap = finite(capPerMin) ? `dcap_${iid}` : null;
     if (cap) constraints[cap] = { max: capPerMin };
-    const take = coefs => ({ [row]: -1, ...(cap ? { [cap]: 1 } : {}), ...coefs });
-    variables[`xs_${iid}`] = take({ value: price, ...(constraints.margin ? { margin: price } : {}) });
+    if (cap && hoard) { info.items.push(iid); info.osByItem.set(iid, []); }
+    variables[`xs_${iid}`] = { [row]: -1, value: price, ...(cap && hoard ? { [cap]: 1 } : {}) };
     const lanes = outposts.filter(o => o.items.has(iid));
     lanes.forEach(o => {
       const os = `os_${o.k}_${iid}`;
-      variables[os] = take({ [`opr_${o.k}`]: price, value: price * W });
+      variables[os] = { [row]: -1, ...(cap ? { [cap]: saleShare } : {}), [`opr_${o.k}`]: price, value: price * W };
+      if (cap && hoard) info.osByItem.get(iid).push(os);
       if (!model.unique) return;
       const z = `opz_${o.k}_${iid}`, lane = `lane_${o.k}_${iid}`;
       constraints[lane] = { max: 0 };
       variables[os][lane] = 1;
-      variables[z] = { [lane]: -(o.paysPerHour / 60) / price, [`one_${iid}`]: 1, value: -lanePenalty * o.paysPerHour / 60 };
+      variables[z] = { [lane]: -(o.paysPerHour / 60) / price, [`one_${iid}`]: 1, [`onek_${o.k}`]: 1 };
       generals.push(z);
     });
     if (model.unique && lanes.length) constraints[`one_${iid}`] = { max: 1 };
   });
+  return hoard && info.items.length && info.cap > 0 ? info : null;
 }
 
-// Minimum viable plan: what the plan draws of each limited raw resource costs
-// `raw` per whole limit used (so 1% of any limit costs the same), enough to
-// outweigh the machine and power tie-breaks and far below what a sale earns.
-// Limited raws are read off their raw_X rows as built, so gas catalyst drains
-// count. Xiranite from Forge costs against its facility limit's output
-// (forgeXiraniteCap); any other raw with no limit set (Clean Water) per unit
-// as if its limit were the median of the limits that are set.
-function _addRawUseCost(constraints, variables, graph, inputTermsByItem) {
-  const w = Math.max(0, getSolverWeight('raw'));
-  if (!(w > 0)) return;
-  const caps = new Map(rawLimits.filter(rl => Number(rl.cap) > 0).map(rl => [rl.matId, Number(rl.cap)]));
-  const sorted = [...caps.values()].sort((a, b) => a - b);
-  const scale = sorted.length ? sorted[Math.floor(sorted.length / 2)] : 600;
-  const charge = (name, amount) => {
-    const v = variables[name];
-    if (v && amount) v.value = (v.value || 0) - amount;
-  };
-  graph.itemNodes.forEach((info, iid) => {
-    if (!info.isRawMaterial) return;
-    const row = `raw_${iid}`;
-    if (caps.has(iid) && constraints[row]) {
-      const cost = w / caps.get(iid);
-      Object.entries(variables).forEach(([name, v]) => { if (v[row]) charge(name, cost * v[row]); });
-    } else if (!rawLimits.some(rl => rl.matId === iid)) {
-      const own = iid === FORGE_XIRANITE_ID && typeof forgeXiraniteCap === 'function' ? forgeXiraniteCap() : null;
-      const per = w / (own > 0 ? own : scale);
-      (inputTermsByItem.get(iid) || []).forEach(([ri, c]) => charge(`x_${ri}`, per * c));
-    }
+// Rewrites the dcap rows for a hoard period of H hours (see _addOutpostBlock).
+function _setHoardPeriod(constraints, variables, info, H) {
+  info.items.forEach(iid => {
+    const row = `dcap_${iid}`;
+    constraints[row] = { max: info.cap / (60 * H) };
+    info.osByItem.get(iid).forEach(os => { variables[os][row] = info.T / H; });
   });
+}
+// A plan whose every product made fills its slot by H, with something
+// hoarded: the most the depot can bank, so the period may be past the knee.
+// One slot left part-empty means a longer period would bank more.
+function _hoardAllFull(result, info, H) {
+  let hoarded = false;
+  for (const iid of info.items) {
+    const xs = Number(result[`xs_${iid}`]) || 0;
+    const os = info.osByItem.get(iid).reduce((s, n) => s + (Number(result[n]) || 0), 0);
+    if (xs + os < 1e-6) continue;
+    if (os * info.T / H + xs < (info.cap / (60 * H)) * (1 - 1e-4)) return false;
+    if (xs > 1e-6) hoarded = true;
+  }
+  return hoarded;
+}
+// What a plan sells (stock bills a minute) and banks over H hours.
+function _hoardScore(result, info, H) {
+  let sales = 0, hoard = 0;
+  info.items.forEach(iid => {
+    const p = priceOf(iid);
+    hoard += p * (Number(result[`xs_${iid}`]) || 0) * 60 * H;
+    info.osByItem.get(iid).forEach(n => { sales += p * (Number(result[n]) || 0); });
+  });
+  return { sales, hoard };
+}
+// The last knee found, for the model it was found on (the model with its dcap
+// rows set to H = 1): `knee` once found, else `below`, a period known to be
+// short of it. A drag past the knee then re-solves at the knee, unsearched.
+let _hoardKneeMemo = { sig: '', knee: null, below: 0 };
+// The hoard chart's height for that same model: the depot value a minute of
+// the plan for the shortest period (an hour), the most a plan for any period
+// hoards a minute, so the chart keeps one scale as the period changes.
+let _hoardPeakMemo = { sig: '', peak: null };
+
+// One item per outpost is a hard rule: after the solve, an outpost its one
+// product can't clear makes the plan unsolvable. Returns the first such
+// outpost as { name, item, soldTrip, paysTrip }, or null when every reserve
+// is cleared (to HiGHS's 6 digits).
+function _outpostsLeftShort(result, soldIds) {
+  const model = typeof outpostModel === 'function' ? outpostModel() : null;
+  if (!model?.unique || !result) return null;
+  for (const o of model.outposts) {
+    const pays = o.paysPerHour / 60;
+    if (!(pays > 0)) continue;
+    let paid = 0, best = null, bestV = 0;
+    soldIds.forEach(iid => {
+      const v = Number(result[`os_${o.k}_${iid}`]) || 0;
+      if (v <= 0) return;
+      paid += v * priceOf(iid);
+      if (v * priceOf(iid) > bestV) { bestV = v * priceOf(iid); best = iid; }
+    });
+    if (pays - paid > Math.max(1e-4, pays * 1e-4)) {
+      const T = model.sellHours * 60;
+      return { name: o.name || o.id, item: best, soldTrip: paid * T, paysTrip: pays * T };
+    }
+  }
+  return null;
 }
 
 // _addFacilityCaps: build the per-facility cap constraints, shared by the main
@@ -1925,6 +1966,16 @@ function _forgeObjective(model, result) {
     .reduce((s, [name, coefs]) => s + (coefs[model.optimize] || 0) * (Number(result[name]) || 0), 0);
 }
 
+// How far _forgeObjective can be off from HiGHS's own: it reads values to
+// 6 significant digits, so each term can be off by about 5e-6 of itself. The
+// sum of the terms' sizes, not the objective, sets that: with the outpost
+// block, sales and costs largely cancel (the Wuling default scores ~20,900
+// from terms several times that), and two equal plans read 0.03 apart.
+function _forgeObjectiveNoise(model, result) {
+  return 1e-5 * Object.entries(model.variables)
+    .reduce((s, [name, coefs]) => s + Math.abs((coefs[model.optimize] || 0) * (Number(result[name]) || 0)), 0);
+}
+
 /* Settled solves: try small changes to the copies, each re-solved with
    copies fixed (~75 ms), and keep one only when it is no worse.
 
@@ -1982,18 +2033,22 @@ async function _forgeImproveCopies(model, others, ks, copies, best, solveFn, bud
     }));
     return list.sort((x, y) => (y.merge - x.merge) || (y.saved - x.saved));
   };
-  const tolOf = (a, b) => 1e-7 * Math.max(1, Math.abs(a), Math.abs(b));
+  // Compared to within what HiGHS's 6-digit values can tell apart: a merge
+  // that ties is kept whether or not the outposts are modelled (a tolerance
+  // of 1e-7 of the objective turned down equal merges by 0.03 of 20,900).
+  const tolOf = (cand, base) => Math.max(1e-7, _forgeObjectiveNoise(model, cand), _forgeObjectiveNoise(model, base));
+  const near = x => 1e-5 * Math.max(1, Math.abs(x));
   const max = model.opType !== 'min';
   const keep = (cand, base, merge) => {
-    const a = _forgeObjective(model, cand), b = _forgeObjective(model, base), tol = tolOf(a, b);
+    const a = _forgeObjective(model, cand), b = _forgeObjective(model, base), tol = tolOf(cand, base);
     const gain = max ? a - b : b - a;
     const u = _forgeFuelUse(model, cand), v = _forgeFuelUse(model, base);
     if (merge) {
-      return gain >= -tol && u.fuel <= v.fuel + 1e-6 * Math.max(1, v.fuel)
-        && u.converted >= v.converted - 1e-6 * Math.max(1, v.converted);
+      return gain >= -tol && u.fuel <= v.fuel + near(v.fuel)
+        && u.converted >= v.converted - near(v.converted);
     }
     const per = x => (x.fuel > 1e-9 ? x.converted / x.fuel : 0);
-    return gain > tol && per(u) >= per(v) - 1e-9 * Math.max(1, per(v));
+    return gain > tol && per(u) >= per(v) - near(per(v));
   };
   let cur = copies, curResult = best, tries = 0;
   for (let changed = true; changed && tries < budget;) {
@@ -4640,8 +4695,9 @@ async function runSolver(inPlace = false, pinAll = false) {
     if (info.isRawMaterial || !productionSet.has(iid) || !(priceOf(iid) > 0)) return;
     if ((netTermsByItem.get(iid) || []).length) soldIds.add(iid);
   });
-  if (soldIds.size) _addOutpostBlock(constraints, variables, generals, soldIds, netTermsByItem, drainTermsByItem);
-  if (soldIds.size && outpostModel().marginPerMin != null) _addRawUseCost(constraints, variables, graph, inputTermsByItem);
+  const hoardInfo = soldIds.size
+    ? _addOutpostBlock(constraints, variables, generals, soldIds, netTermsByItem, drainTermsByItem)
+    : null;
 
   const effectivePriceByItem = new Map();
   graph.itemNodes.forEach((info, iid) => {
@@ -4727,6 +4783,7 @@ async function runSolver(inPlace = false, pinAll = false) {
   // of this objective.  (The packer now uses a single weighted buildings+power
   // solve too, so `solveLexicographic` is currently unused — kept as a utility.)
   let result;
+  let hoardSig = '', hoardPlanH = hoardInfo?.H ?? null;
   let selectedMeta = null;
   let metaCandidatesEvaluated = 0;
   const mainObjective = pinAll ? 'facc' : 'profit';
@@ -4763,6 +4820,15 @@ async function runSolver(inPlace = false, pinAll = false) {
           - MACHINE_PENALTY * (v.facc || 0)
           - POWER_WEIGHT * (v.power || 0);
       });
+    }
+
+    // Hoard period: plan for the knee when it is known for this model.
+    if (hoardInfo && !pinAll) {
+      _setHoardPeriod(constraints, variables, hoardInfo, 1);
+      hoardSig = JSON.stringify([constraints, variables, solveGenerals]);
+      const m = _hoardKneeMemo;
+      if (m.sig === hoardSig && m.knee && m.knee < hoardInfo.H) hoardPlanH = m.knee;
+      _setHoardPeriod(constraints, variables, hoardInfo, hoardPlanH);
     }
 
     const allMetaCandidates = _metastorageEnabled()
@@ -4887,6 +4953,117 @@ async function runSolver(inPlace = false, pinAll = false) {
       }
     }
     _lastMetastorageMs = performance.now() - metaStart;
+
+    // Hoard period past the knee: every slot fills by the period, so look for
+    // the shortest period that banks as much and plan for it. The search
+    // bisects on the relaxed LP (no whole buildings, though One item per
+    // outpost keeps its lanes: a few ms a probe, and its hoard never shrinks
+    // with a longer period), trying each Metastorage
+    // transfer too, as the transfer that fills the slots soonest need not be
+    // the one picked at the period. The exact solve then confirms the knee,
+    // a step later if whole buildings need it, or the plan stays at the
+    // period. Once found, the memo skips all of this.
+    if (hoardInfo && !pinAll && result?.feasible && hoardPlanH === hoardInfo.H) {
+      const H = hoardInfo.H;
+      const m = _hoardKneeMemo.sig === hoardSig ? _hoardKneeMemo : { sig: hoardSig, knee: null, below: 0 };
+      _hoardKneeMemo = m;
+      if (!(m.knee && m.knee >= H) && H > m.below) {
+        if (!_hoardAllFull(result, hoardInfo, H)) m.below = H;
+        else {
+          // A relaxed probe at h, with transfer `itemId` (null: none).
+          const laneInts = solveGenerals.filter(_outpostLaneInt);
+          const relaxedAt = async (itemId, h) => {
+            _setHoardPeriod(constraints, variables, hoardInfo, h);
+            const vars = { ...variables }, cons = { ...constraints };
+            if (itemId) { if (!_installMetastorageVariable(itemId, vars, cons, effectivePriceByItem)) return null; }
+            else { delete vars.meta_import; delete cons.meta_ttv; }
+            const r = await solveForgeAware({
+              optimize: mainObjective, opType: mainOpType, constraints: cons, variables: vars, generals: laneInts,
+            }, solveLPAsync);
+            return r?.feasible ? r : null;
+          };
+          const same = (r, h, base) => {
+            if (!r) return false;
+            const s = _hoardScore(r, hoardInfo, h);
+            return s.sales >= base.sales - Math.max(1e-3, base.sales * 1e-5) && s.hoard >= base.hoard * (1 - 1e-4);
+          };
+          const prevMeta = selectedMeta?.itemId || null;
+          const options = [null, ...allMetaCandidates];
+          let win = prevMeta;   // the transfer that fills every slot by `hi`
+          const top = await relaxedAt(win, H);
+          if (solveGeneration !== _solverRunGeneration) return;
+          let lo = Math.max(1, m.below), hi = H;
+          if (top) {
+            const base = _hoardScore(top, hoardInfo, H);
+            while (hi - lo > Math.max(0.5, hi * 0.002)) {
+              const mid = (lo + hi) / 2;
+              let ok = same(await relaxedAt(win, mid), mid, base);
+              if (solveGeneration !== _solverRunGeneration) return;
+              if (!ok) {
+                const rest = options.filter(o => o !== win);
+                const rs = await _mapLimit(rest, LP_POOL_SIZE, o =>
+                  solveGeneration === _solverRunGeneration ? relaxedAt(o, mid) : null);
+                if (solveGeneration !== _solverRunGeneration) return;
+                const k = rs.findIndex(r => same(r, mid, base));
+                if (k >= 0) { win = rest[k]; ok = true; }
+              }
+              if (ok) hi = mid; else lo = mid;
+            }
+          }
+          const install = id => {
+            if (id) selectedMeta = _installMetastorageVariable(id, variables, constraints, effectivePriceByItem);
+            else { delete variables.meta_import; selectedMeta = null; }
+          };
+          install(win);
+          // The exact plan at the relaxed knee, or a little past it (a settled
+          // solve runs the full, polished solve; a drag frame the quick one).
+          const exactBase = _hoardScore(result, hoardInfo, H);
+          let knee = H, kept = null;
+          for (const h of [hi, hi * 1.01, hi * 1.03, hi * 1.08]) {
+            if (!(h < H)) break;
+            _setHoardPeriod(constraints, variables, hoardInfo, h);
+            let r = inPlace
+              ? await solveForgeAware({ optimize: mainObjective, opType: mainOpType, constraints, variables, generals: solveGenerals },
+                solveLPAsync, { reuse: forgeReuse, polish: false })
+              : await solveMain();
+            if (solveGeneration !== _solverRunGeneration) return;
+            if (!r?.feasible) r = null;
+            if (same(r, h, exactBase)) { knee = h; kept = r; break; }
+          }
+          m.knee = knee;
+          m.below = lo;
+          if (kept) {
+            hoardPlanH = knee;
+            _setHoardPeriod(constraints, variables, hoardInfo, knee);
+            result = kept;
+          } else {
+            install(prevMeta);
+            _setHoardPeriod(constraints, variables, hoardInfo, H);
+          }
+        }
+      }
+    }
+
+    // The chart's height, once a model: the relaxed LP at an hour (a few ms a
+    // probe), each Metastorage transfer tried, as the knee search does.
+    if (hoardInfo && !pinAll && result?.feasible && _hoardPeakMemo.sig !== hoardSig) {
+      const H0 = 1, laneInts = solveGenerals.filter(_outpostLaneInt);
+      _setHoardPeriod(constraints, variables, hoardInfo, H0);
+      const rs = await _mapLimit([null, ...allMetaCandidates], LP_POOL_SIZE, async itemId => {
+        if (solveGeneration !== _solverRunGeneration) return null;
+        const vars = { ...variables }, cons = { ...constraints };
+        if (itemId) { if (!_installMetastorageVariable(itemId, vars, cons, effectivePriceByItem)) return null; }
+        else { delete vars.meta_import; delete cons.meta_ttv; }
+        const r = await solveForgeAware({
+          optimize: mainObjective, opType: mainOpType, constraints: cons, variables: vars, generals: laneInts,
+        }, solveLPAsync);
+        return r?.feasible ? r : null;
+      });
+      _setHoardPeriod(constraints, variables, hoardInfo, hoardPlanH);
+      if (solveGeneration !== _solverRunGeneration) return;
+      const peak = Math.max(0, ...rs.filter(Boolean).map(r => _hoardScore(r, hoardInfo, H0).hoard / (60 * H0)));
+      _hoardPeakMemo = { sig: hoardSig, peak: peak > 0 ? peak : null };
+    }
   } catch (e) {
     const msg = 'The solver ran into an error.';
     logS(msg, 'err', String(e)); setSolveProblem(msg); return;
@@ -4898,6 +5075,21 @@ async function runSolver(inPlace = false, pinAll = false) {
     return;
   }
   if (typeof markInfeasibleItem === 'function') markInfeasibleItem(null);
+  // The summary and the charts fill the slots over the period the plan used.
+  if (!pinAll && typeof setOutpostHoardKnee === 'function')
+    setOutpostHoardKnee(hoardInfo && hoardPlanH < hoardInfo.H ? hoardPlanH : null);
+  if (!pinAll && typeof setOutpostHoardPeak === 'function')
+    setOutpostHoardPeak(hoardInfo && _hoardPeakMemo.sig === hoardSig ? _hoardPeakMemo.peak : null);
+  // One item per outpost: every outpost cleared by its one product, or no plan.
+  const short = soldIds.size ? _outpostsLeftShort(result, soldIds) : null;
+  if (short) {
+    const c = typeof _opCompact === 'function' ? _opCompact : fmt;
+    const msg = short.item
+      ? `${short.name} can't be cleared by one product: best is ${itemById[short.item]?.name || short.item} at ${c(short.soldTrip)} of ${c(short.paysTrip)} a trip.`
+      : `${short.name} can't be cleared by one product: none of the products it buys is made.`;
+    logS(msg, 'err'); setSolveProblem(msg);
+    return;
+  }
   const _tSolve = performance.now();
 
   // ─── Phase 3b: Canonicalise the recipe mix (determinism) ─────────────

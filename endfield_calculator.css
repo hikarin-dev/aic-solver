@@ -1439,9 +1439,6 @@ header.top-nav > .region-toggle + .top-actions { margin-left: 0; }
 }
 .outpost-opts[hidden] { display: none; }
 .outpost-opts .prod-options-row { flex-wrap: wrap; row-gap: 0.375rem; }
-.outpost-margin-field { flex-basis: 100%; display: flex; align-items: center; gap: 0.375rem; }
-.outpost-margin-field[hidden] { display: none; }
-.outpost-margin { width: 3.5rem; text-align: right; }
 
 /* FORGE PLAN dialog — array colours: L luminous gold, T turbid violet,
    E equilibrated teal. */
@@ -1840,8 +1837,6 @@ tr:hover td { background: rgba(255,255,255,.02); }
   border: 1px solid #27272a;
   text-align: right;
 }
-.summary-rate-over { color: #d28e05; font-size: 0.6875rem; margin-left: 0.3em; }
-.summary-rate-over:empty { display: none; }
 
 /* OUTPOSTS dialog — laid out like the Forge Plan (fp- cards, stats, table). */
 #page-outposts.modal > .body-area.standalone { width: min(72rem, 100%); }
@@ -1916,6 +1911,34 @@ tr:hover td { background: rgba(255,255,255,.02); }
 .op-tip span { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 0.375rem; }
 .op-tip i { width: 0.625rem; height: 0.1875rem; border-radius: 0.125rem; }
 .op-tip em { font-style: normal; color: var(--text); font-variant-numeric: tabular-nums; }
+
+/* Hoard period: the setting, and the chart of depot value a minute whose
+   handle sets it (outposts.js drawHoardChart). Inside the period the bands
+   are solid; past it they fade. */
+.op-hoard-set { flex-basis: 100%; flex-wrap: wrap; }
+.op-field .op-hoard-num { width: 4.5rem; }
+.hoard-chart { position: relative; touch-action: none; user-select: none; }
+.hoard-band { stroke: var(--bg-panel); stroke-width: 0.5; }
+.hoard-after { opacity: 0.4; }
+.hoard-outline { fill: none; stroke: var(--text); stroke-width: 1.5; stroke-linejoin: round; }
+.hoard-area { fill: var(--accent); opacity: 0.45; }
+.hoard-area.hoard-after { opacity: 0.12; }
+.hoard-handle line { stroke: var(--text); stroke-width: 1.5; stroke-dasharray: 3 2; }
+.hoard-grip { fill: var(--text); }
+.hoard-label { font: 600 10px system-ui, sans-serif; fill: var(--text); font-variant-numeric: tabular-nums; }
+.hoard-hit { cursor: ew-resize; }
+.hoard-chart.dragging, .hoard-chart.dragging .hoard-hit { cursor: grabbing; }
+.hoard-handle { pointer-events: none; }
+/* The side pane's trial version: period, the per-product ceiling, outline. */
+#panel-hoard[hidden] { display: none; }
+.hoard-side-row { display: flex; align-items: center; gap: 0.375rem; flex-wrap: wrap; }
+.hoard-days { width: 3.75rem; text-align: right; }
+.hoard-ceil { margin-left: auto; font-size: 0.625rem; color: var(--text3); font-variant-numeric: tabular-nums; }
+.hoard-side-chart { margin-top: 0.375rem; }
+.hoard-side-rates { display: flex; justify-content: space-between; gap: 0.5rem; margin-top: 0.375rem;
+  font-size: 0.6875rem; color: var(--text3); font-variant-numeric: tabular-nums; }
+.hoard-side-rates[hidden] { display: none; }
+.hoard-side-rates b { color: var(--text); font-weight: 600; }
 
 /* SUMMARY ACTIONS — Copy and Save, under the table. */
 .sg-save-row {
