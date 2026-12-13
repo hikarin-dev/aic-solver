@@ -1907,6 +1907,7 @@ tr:hover td { background: rgba(255,255,255,.02); }
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
 }
 .op-tip[hidden] { display: none; }
+.op-tip.op-tip-float { position: fixed; z-index: 1000; }
 .op-tip b { color: var(--text); font-weight: 600; }
 .op-tip span { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 0.375rem; }
 .op-tip i { width: 0.625rem; height: 0.1875rem; border-radius: 0.125rem; }
@@ -1921,8 +1922,6 @@ tr:hover td { background: rgba(255,255,255,.02); }
 .hoard-band { stroke: var(--bg-panel); stroke-width: 0.5; }
 .hoard-after { opacity: 0.4; }
 .hoard-outline { fill: none; stroke: var(--text); stroke-width: 1.5; stroke-linejoin: round; }
-.hoard-area { fill: var(--accent); opacity: 0.45; }
-.hoard-area.hoard-after { opacity: 0.12; }
 .hoard-handle line { stroke: var(--text); stroke-width: 1.5; stroke-dasharray: 3 2; }
 .hoard-grip { fill: var(--text); }
 .hoard-label { font: 600 10px system-ui, sans-serif; fill: var(--text); font-variant-numeric: tabular-nums; }
@@ -1935,6 +1934,19 @@ tr:hover td { background: rgba(255,255,255,.02); }
 .hoard-days { width: 3.75rem; text-align: right; }
 .hoard-ceil { margin-left: auto; font-size: 0.625rem; color: var(--text3); font-variant-numeric: tabular-nums; }
 .hoard-side-chart { margin-top: 0.375rem; }
+/* The product under the pointer: its band stays, the others dim; its name
+   stands out in the legend and the tooltip. */
+.hoard-chart.hl .hoard-band:not(.on) { opacity: 0.3; }
+.hoard-chart.hl .hoard-band.hoard-after:not(.on) { opacity: 0.12; }
+.hoard-chart .op-legend span.on { color: var(--text); font-weight: 600; }
+.op-tip .hoard-tip-row { grid-template-columns: auto 1fr auto 3.25rem; }
+.op-tip .hoard-tip-row em:last-child { text-align: right; color: var(--text2); }
+.op-tip .hoard-tip-head { margin-top: 0.25rem; color: var(--text3); font-size: 0.625rem; }
+.op-tip .hoard-tip-head em { color: var(--text3) !important; }
+.op-tip .hoard-tip-row.done { opacity: 0.55; }
+.op-tip .hoard-tip-row.on { color: var(--text); font-weight: 600; background: var(--bg-hover, rgba(255, 255, 255, 0.06));
+  margin: 0 -0.3125rem; padding: 0 0.3125rem; border-radius: 0.25rem; }
+.hoard-unit { margin-left: auto; }
 .hoard-side-rates { display: flex; justify-content: space-between; gap: 0.5rem; margin-top: 0.375rem;
   font-size: 0.6875rem; color: var(--text3); font-variant-numeric: tabular-nums; }
 .hoard-side-rates[hidden] { display: none; }

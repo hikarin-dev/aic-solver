@@ -900,13 +900,30 @@ function _hoardCeilText() {
 function hoardBands(ledger) {
   const priced = production.filter(p => priceOf(p.id) > 0).map(p => p.id);
   const bands = [];
+  // Leftovers hoarded at under a thousandth of the top rate are left out, as
+  // in the ledger's fullTotal.
+  let topInflow = 0;
+  ledger.items.forEach(i => { topInflow = Math.max(topInflow, i.rate - i.sold); });
   ledger.items.forEach((i, id) => {
     const inflow = Math.max(0, i.rate - i.sold);
-    if (!(inflow > 1e-9)) return;
+    if (!(inflow > 1e-9) || inflow < topInflow * 1e-3) return;
+    // wait: the goods in the slot waiting for the next trip, beside the hoard.
     bands.push({ id, name: itemById[id]?.name || id, color: OP_SERIES[priced.indexOf(id)] || OP_SERIES_OTHER,
-      v: inflow * i.price, end: i.fillHours });
+      v: inflow * i.price, q: inflow, price: i.price, room: i.room, end: i.fillHours,
+      wait: i.sold * 60 * outpostSellHours });
   });
-  return bands.sort((a, b) => (b.end - a.end) || (b.v - a.v));
+  // Stacked from the bottom, the last to fill lowest: `base` is where each
+  // band starts, in depot value a minute.
+  bands.sort((a, b) => (b.end - a.end) || (b.v - a.v));
+  let base = 0;
+  bands.forEach(b => { b.base = base; base += b.v; });
+  return bands;
+}
+// The unit of the product rows in the chart's tooltip: stock bills or items.
+let _hoardUnit = 'bills';
+function setHoardUnit(u) {
+  _hoardUnit = u === 'items' ? 'items' : 'bills';
+  drawHoardChart(document.getElementById('hoard-chart'));
 }
 // Depot value a minute at `t` hours, and the value banked by then.
 function _hoardAt(bands, t) {
@@ -948,7 +965,7 @@ function drawHoardChart(host, ledger = outpostLedger()) {
   const plotW = W - M.l - M.r;
   const x = h => M.l + Math.min(1, Math.max(0, h / axis)) * plotW;
   const y = v => M.t + (1 - v / top) * PH;
-  host._geom = { M, plotW, axis };
+  host._geom = { M, plotW, axis, PH, top };
 
   // The outline: depot value a minute, stepping down as each slot fills.
   const asc = [...bands].sort((a, b) => a.end - b.end);
@@ -959,29 +976,25 @@ function drawHoardChart(host, ledger = outpostLedger()) {
     cur -= b.v;
   }
   d += ` H${x(axis).toFixed(1)}`;
-  const area = `${d} V${y(0).toFixed(1)} H${x(0).toFixed(1)} Z`;
   const hx = x(H);
 
+  // A band a product: solid inside the period, faded past it.
+  const rects = bands.map(b => {
+    const y1 = y(b.base + b.v), h = Math.max(0, y(b.base) - y1);
+    const end = Math.min(b.end, axis);
+    const inW = Math.max(0, x(Math.min(H, end)) - M.l);
+    const outW = end > H ? x(end) - hx : 0;
+    const id = _esc(b.id);
+    return `<rect class="hoard-band" data-id="${id}" style="fill:${b.color}" x="${M.l}" y="${y1.toFixed(1)}" width="${inW.toFixed(1)}" height="${h.toFixed(1)}"/>`
+      + (outW > 0 ? `<rect class="hoard-band hoard-after" data-id="${id}" style="fill:${b.color}" x="${hx.toFixed(1)}" y="${y1.toFixed(1)}" width="${outW.toFixed(1)}" height="${h.toFixed(1)}"/>` : '');
+  }).join('');
   let body = '';
   if (compact) {
-    body = `<clipPath id="hoard-clip-side"><rect x="${M.l}" y="0" width="${(hx - M.l).toFixed(1)}" height="${M.t + PH}"/></clipPath>
-      <path class="hoard-area hoard-after" d="${area}"/>
-      <path class="hoard-area" d="${area}" clip-path="url(#hoard-clip-side)"/>
-      <path class="hoard-outline" d="${d}"/>
+    body = `${rects}<path class="hoard-outline" d="${d}"/>
       <line class="op-grid" x1="${M.l}" x2="${W - M.r}" y1="${y(0)}" y2="${y(0)}"/>
       <text class="op-axis" x="${M.l}" y="${M.t + PH + 12}">0</text>
       <text class="op-axis" x="${W - M.r}" y="${M.t + PH + 12}" text-anchor="end">${_opDayTick(axis)}</text>`;
   } else {
-    let base = 0;
-    const rects = bands.map(b => {
-      const y1 = y(base + b.v), h = Math.max(0, y(base) - y1);
-      base += b.v;
-      const end = Math.min(b.end, axis);
-      const inW = Math.max(0, x(Math.min(H, end)) - M.l);
-      const outW = end > H ? x(end) - hx : 0;
-      return `<rect class="hoard-band" style="fill:${b.color}" x="${M.l}" y="${y1.toFixed(1)}" width="${inW.toFixed(1)}" height="${h.toFixed(1)}"/>`
-        + (outW > 0 ? `<rect class="hoard-band hoard-after" style="fill:${b.color}" x="${hx.toFixed(1)}" y="${y1.toFixed(1)}" width="${outW.toFixed(1)}" height="${h.toFixed(1)}"/>` : '');
-    }).join('');
     const grid = yTicks.map(v => `<line class="op-grid" x1="${M.l}" x2="${W - M.r}" y1="${y(v)}" y2="${y(v)}"/>
       <text class="op-axis" x="${M.l - 6}" y="${y(v) + 3}" text-anchor="end">${_opCompact(v)}</text>`).join('');
     const xTicks = _opTicks(axis / 24, Math.max(3, Math.floor(plotW / 80))).filter(v => v <= axis / 24 + 1e-9)
@@ -1001,17 +1014,20 @@ function drawHoardChart(host, ledger = outpostLedger()) {
       <text class="hoard-label" x="${(hx + (anchor === 'start' ? 8 : -8)).toFixed(1)}" y="${M.t - 1}" text-anchor="${anchor}">${label}</text>
     </g>`;
   const legend = compact || !bands.length ? ''
-    : `<div class="fp-legend op-legend">${bands.map(b => `<span><i style="background:${b.color}"></i>${_esc(b.name)}</span>`).join('')}</div>`;
+    : `<div class="fp-legend op-legend">${bands.map(b => `<span data-id="${_esc(b.id)}"><i style="background:${b.color}"></i>${_esc(b.name)}</span>`).join('')}</div>`;
+  const unit = bands.length ? `<span class="region-toggle op-seg op-unit hoard-unit" role="group" aria-label="Products in">
+      ${[['bills', 'bills / min'], ['items', 'items / min']].map(([u, l]) => `<button type="button" class="region-pill${_hoardUnit === u ? ' active' : ''}"
+        aria-pressed="${_hoardUnit === u}" onclick="setHoardUnit('${u}')">${l}</button>`).join('')}</span>` : '';
   const caption = compact ? '' : `<figcaption><strong>Depot value / min</strong><span>${bands.length
     ? `each band ends when that product's slot is full · drag to set the period to maximize`
-    : 'the outposts take everything made: nothing goes to the depot'}</span></figcaption>`;
+    : 'the outposts take everything made: nothing goes to the depot'}</span>${unit}</figcaption>`;
   host.innerHTML = `<figure class="op-panel">${caption}${legend}
     <svg class="op-svg hoard-svg" width="${W}" height="${M.t + PH + M.b}" viewBox="0 0 ${W} ${M.t + PH + M.b}" role="img"
       aria-label="Depot value a minute over time; the period to maximize is ${_opDays(H)} days">
       ${body}${handle}
       <line class="op-cross" x1="0" x2="0" y1="${M.t}" y2="${M.t + PH}" hidden/>
       <rect class="op-hit hoard-hit" x="${M.l}" y="${M.t - 12}" width="${plotW}" height="${PH + 12}"/>
-    </svg></figure>${compact ? '' : '<div class="op-tip" hidden></div>'}`;
+    </svg></figure><div class="op-tip" hidden></div>`;
   host._bands = bands;
   _bindHoardChart(host);
   if (!_hoardObserver && typeof ResizeObserver !== 'undefined') {
@@ -1071,7 +1087,14 @@ function _bindHoardChart(host) {
     const tip = host.querySelector('.op-tip');
     if (tip) tip.hidden = true;
     host.querySelector('.op-cross')?.setAttribute('hidden', '');
+    _hoardHighlight(host, null);
   });
+}
+// The product under the pointer: its band, and its name in the legend and
+// the tooltip, stand out.
+function _hoardHighlight(host, id) {
+  host.classList.toggle('hl', !!id);
+  host.querySelectorAll('[data-id]').forEach(el => el.classList.toggle('on', el.dataset.id === id));
 }
 function _hoardTip(host, e, t) {
   const tip = host.querySelector('.op-tip');
@@ -1079,22 +1102,48 @@ function _hoardTip(host, e, t) {
   if (!tip || t == null || !e.target.closest?.('.hoard-hit')) {
     if (tip) tip.hidden = true;
     cross?.setAttribute('hidden', '');
+    _hoardHighlight(host, null);
     return;
   }
-  const { M, plotW, axis } = host._geom;
+  const { M, plotW, axis, PH, top } = host._geom;
   const bands = host._bands || [];
   const { rate, banked } = _hoardAt(bands, t);
   const px = M.l + (t / axis) * plotW;
   cross.removeAttribute('hidden'); cross.setAttribute('x1', px); cross.setAttribute('x2', px);
-  const live = bands.filter(b => b.end > t).sort((a, b) => b.v - a.v);
+  // The band at the pointer's height, among those still filling.
+  const py = e.clientY - host.querySelector('svg').getBoundingClientRect().top;
+  const v = (1 - (py - M.t) / PH) * top;
+  const at = bands.find(b => b.end > t && v >= b.base && v < b.base + b.v);
+  _hoardHighlight(host, at?.id || null);
+  // Product rows, top band first: what it adds a minute and what its slot
+  // holds by then, in stock bills or items.
+  const items = _hoardUnit === 'items';
+  const rows = [...bands].reverse().map(b => {
+    const full = !(b.end > t);
+    // The slot: the hoard so far and the goods waiting for the next trip.
+    const stored = (Number.isFinite(b.room) ? Math.min(b.q * 60 * t, b.room) : b.q * 60 * t) + b.wait;
+    const r = full ? 'full' : items ? _fmtRate(b.q) : fmt(b.v);
+    const s = items ? _opCompact(stored) : _hoardCompact(stored * b.price);
+    return `<span class="hoard-tip-row${b === at ? ' on' : ''}${full ? ' done' : ''}"><i style="background:${b.color}"></i>${_esc(b.name)}<em>${r}</em><em>${s}</em></span>`;
+  }).join('');
   tip.innerHTML = `<b>${_opHours(t)}</b>
     <span><i style="background:transparent"></i>Depot value<em>${fmt(rate)} / min</em></span>
     <span><i style="background:transparent"></i>Banked by then<em>${_hoardCompact(banked)}</em></span>
-    ${live.map(b => `<span><i style="background:${b.color}"></i>${_esc(b.name)}<em>${fmt(b.v)} / min</em></span>`).join('')}`;
+    ${rows ? `<span class="hoard-tip-row hoard-tip-head"><i></i>Product<em>${items ? 'items/min' : 'bills/min'}</em><em>stored</em></span>${rows}` : ''}`;
   tip.hidden = false;
+  const tw = tip.offsetWidth, th = tip.offsetHeight;
+  if (host.dataset.variant === 'side') {
+    // The side pane clips what overflows it: the tip sits on the page,
+    // beside the pointer, inside the window.
+    tip.classList.add('op-tip-float');
+    const left = e.clientX + 14 + tw > innerWidth - 4 ? e.clientX - 14 - tw : e.clientX + 14;
+    tip.style.left = `${Math.max(4, left)}px`;
+    tip.style.top = `${Math.max(4, Math.min(e.clientY + 12, innerHeight - th - 4))}px`;
+    return;
+  }
   const hb = host.getBoundingClientRect();
-  const left = e.clientX - hb.left + 14, tw = tip.offsetWidth;
-  tip.style.left = `${Math.min(left, hb.width - tw - 4)}px`;
+  const left = e.clientX - hb.left + 14;
+  tip.style.left = `${Math.max(0, Math.min(left, hb.width - tw - 4))}px`;
   tip.style.top = `${e.clientY - hb.top + 12}px`;
 }
 
