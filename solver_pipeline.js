@@ -58,7 +58,7 @@
  *     Phase 5 ───────┤  Sanity check — abort if LP solution violates any cap by > 0.5
  *                    │
  *     Phase 6 ───────┤  Apply results
- *                    │  Snap LP residuals < 1e-3 → 0  (keeps slider/summary in sync)
+ *                    │  Snap LP residuals → 0 (< 1e-3 or < 2e-5 of output)
  *                    │  Write p.rate, mark p.optimized, cache _lastGraph / _lastFacilityCounts
  *                    │  Render summary + usage bars
  *                    │
@@ -2991,14 +2991,19 @@ function getGraphModelIndex(graph) {
 // computeNetRatesFromFlow: from a facility-count map, compute the net
 // production rate of every item (outputs minus inputs, items/min).
 // Positive net = net producer; negative net = net consumer.
-// Used in Phase 6 to read LP results before writing p.rate.
-function computeNetRatesFromFlow(recipeFacilityCounts, graph, recipePlacementCounts = null) {
+// Used in Phase 6 to read LP results before writing p.rate. Given a `made`
+// object, also fills it with each item's gross output (items/min).
+function computeNetRatesFromFlow(recipeFacilityCounts, graph, recipePlacementCounts = null, made = null) {
   const net = {};
   recipeFacilityCounts.forEach((fc, rid) => {
     if (fc < 1e-9) return;
     const r = graph.recipeNodes.get(rid);
     if (!r) return;
-    (r.outputs || []).forEach(o => { net[o.itemId] = (net[o.itemId] || 0) + calcRate(o.amount, r.craftingTime) * fc; });
+    (r.outputs || []).forEach(o => {
+      const rate = calcRate(o.amount, r.craftingTime) * fc;
+      net[o.itemId] = (net[o.itemId] || 0) + rate;
+      if (made) made[o.itemId] = (made[o.itemId] || 0) + rate;
+    });
     (r.inputs  || []).forEach(i => { net[i.itemId] = (net[i.itemId] || 0) - calcRate(i.amount, r.craftingTime) * fc; });
     const drain = sustainDrainForRecipe(r);
     if (drain)
@@ -5258,14 +5263,22 @@ async function runSolver(inPlace = false, pinAll = false) {
   // positive values (e.g. 3.7e-7) for items the solver chose not to produce.
   // Snapping ensures sliders and the summary table always agree — without this,
   // an item "at 0" might show 0.001 on the slider during drag.
-  const netRates = computeNetRatesFromFlow(recipeFacilityCounts, graph, recipePlacementCounts);
-  if (_lastMetastorageImport)
-    netRates[_lastMetastorageImport.itemId] = (netRates[_lastMetastorageImport.itemId] || 0)
-      + _lastMetastorageImport.ratePerMinute;
+  // HiGHS also reports its values to 6 significant digits, so an item the
+  // plan makes in bulk and uses up nets to rounding noise in proportion to
+  // its throughput: 658/min of Xiranite made and used left 0.0015/min "sold".
+  // A net within RESIDUAL_SHARE of what is made is that noise, also 0.
+  const RESIDUAL_SHARE = 2e-5;
+  const made = {};
+  const netRates = computeNetRatesFromFlow(recipeFacilityCounts, graph, recipePlacementCounts, made);
+  if (_lastMetastorageImport) {
+    const { itemId, ratePerMinute } = _lastMetastorageImport;
+    netRates[itemId] = (netRates[itemId] || 0) + ratePerMinute;
+    made[itemId] = (made[itemId] || 0) + ratePerMinute;
+  }
   production.forEach(p => {
     if (isFixed(p)) return;
     const raw = Math.max(0, netRates[p.id] || 0);
-    p.rate = raw < 1e-3 ? 0 : raw;
+    p.rate = raw < Math.max(1e-3, (made[p.id] || 0) * RESIDUAL_SHARE) ? 0 : raw;
     p.optimized = true;
   });
   _lastSolvedRates = Object.fromEntries(production.map(p => [p.id, p.rate]));

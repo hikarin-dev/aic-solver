@@ -72,7 +72,7 @@ the net-rate display in `computeSummary` after solving.
     Phase 5 ─────────┤  Sanity check — abort if any cap exceeded by > 0.5
                      │
     Phase 6 ─────────┤  Apply results
-                     │    Snap LP residuals < 1e-3 to 0
+                     │    Snap LP residuals to 0 (< 1e-3, or < 0.002% of what is made)
                      │    Write p.rate for non-fixed items
                      │    Cache _lastGraph / _lastFacilityCounts
                      │    computeSummary() + render
@@ -815,9 +815,12 @@ dominates the frame; the greedy packer still runs live in well under 1 ms.
 After Phase 5 sanity-checks the solution:
 
 1. `computeNetRatesFromFlow` derives net item rates from `recipeFacilityCounts`.
-2. For each non-fixed production item, LP residuals below `1e-3` are snapped
-   to exactly 0. This prevents `p.rate = 3.7e-7` from appearing as `0.001`
-   on the slider during drag.
+2. For each non-fixed production item, LP residuals below `1e-3`, or below
+   `RESIDUAL_SHARE` (2e-5) of the item's gross output, are snapped to exactly
+   0. The first prevents `p.rate = 3.7e-7` from appearing as `0.001` on the
+   slider during drag. The second absorbs HiGHS reporting its values to 6
+   significant digits: an item made and used in bulk nets to noise in
+   proportion to its throughput (658/min of Xiranite left 0.0015/min).
 3. `p.rate` is written for each non-fixed item.
 4. `_lastGraph`, `_lastFacilityCounts`, and `_lastPlacementCounts` are cached.
 5. `computeSummary` (in `endfield_calculator.js`) reads `p.rate` directly
@@ -980,8 +983,8 @@ null || !isFinite(mx)` — NOT `!mx`. Zero is a valid upper bound (facility
   `equal: 0` equality constraint is almost always unintentional (e.g. the
   user dragged a slider to the left edge). Free (`min: 0`) is the safer default.
 
-- **Residual snap threshold 1e-3:** if you tighten it below LP arithmetic
-  noise, you'll see phantom non-zero rates. If you loosen it above real
+- **Residual snap threshold (1e-3, or 2e-5 of the item's output):** if you
+  tighten it below LP arithmetic noise, you'll see phantom non-zero rates. If you loosen it above real
   minimum production rates, you'll accidentally zero out legitimate results.
 
 - **The `integerOnly` flag is inverted from its name — it now means
