@@ -1807,6 +1807,9 @@ tr:hover td { background: rgba(255,255,255,.02); }
 
 /* INLINE STATUS ICONS */
 .per-min-wrap { display: inline-flex; align-items: center; gap: 0.25rem; }
+/* Clicking the Per minute column flips "made (-used)" and the sold rate. */
+#summary-body .sg-rate-head,
+#summary-body [data-summary-rate] { cursor: pointer; }
 .per-min-used { font-size: 0.625rem; color: var(--text3); }
 .status-icon { width: 0.875rem; height: 0.875rem; flex-shrink: 0; }
 .status-icon svg { width: 0.875rem !important; height: 0.875rem !important; display: block; stroke: currentColor; fill: none; stroke-width: 2; }

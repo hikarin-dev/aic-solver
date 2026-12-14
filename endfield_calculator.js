@@ -2923,7 +2923,49 @@ function buildSumTotalRows(totals) {
   }).join('');
 }
 
+// Per minute shows either "made (-used)" (the default) or just what is sold.
+// Clicking the column flips it; the choice is this browser's, kept out of the
+// shared URL and the saved state.
+const SUMMARY_RATE_VIEW_KEY = 'epc_summary_rate_view';
+let _summaryShowsMade = (() => {
+  try { return localStorage.getItem(SUMMARY_RATE_VIEW_KEY) !== 'sold'; } catch (e) { return true; }
+})();
+let _lastSummaryNetRates = null;
+function toggleSummaryRateView() {
+  _summaryShowsMade = !_summaryShowsMade;
+  try { localStorage.setItem(SUMMARY_RATE_VIEW_KEY, _summaryShowsMade ? 'made' : 'sold'); } catch (e) {}
+  if (_lastSummaryNetRates) renderSummaryTable(_lastSummaryNetRates);
+  if (document.querySelector('#saved-list .snap-row')) renderSavedTab();
+}
+
+// What the plan's own recipes eat of a product it also sells, per minute: the
+// Heavy Xiranite a Heavy IC line takes before the rest goes to the depot. Only
+// what the plan makes beyond the sold rate counts, so stock that comes in from
+// elsewhere (raw Xiranite, a depot supply) never shows as made.
+function summaryInternalUse(itemId, soldRate) {
+  const flow = _lastPlanAggregates?.resourceFlows?.[itemId];
+  if (!flow) return 0;
+  const used = Math.max(0, Math.min(flow.consumed || 0, (flow.generated || 0) - soldRate));
+  return used >= 5e-4 ? used : 0;
+}
+
+// The Per minute cell of a product the plan also uses: "made (-used)", where
+// made is what leaves its machines and used what other recipes and the
+// batteries take, so the difference is what is sold. Bill / hour stays on the
+// sold rate.
+function summaryRateHTML(made, used, title, fmtRate) {
+  const tip = title ? ` title="${_esc(title)}"` : '';
+  return used > 0
+    ? `<span class="summary-rate-primary"${tip}>${fmtRate(made)}</span><span class="summary-rate-battery"${tip} style="color:var(--text3);margin-left:0.3em;">(-${fmtRate(used)})</span>`
+    : `<span class="summary-rate-primary">${fmtRate(made)}</span>`;
+}
+// What is left after the deduction: sold if it has a price, else stored.
+function summaryRateTitle(itemId, net) {
+  return `${_fmtRate(net)}/min ${priceOf(itemId) > 0 ? 'sold' : 'stored'}`;
+}
+
 function renderSummaryTable(netRates, incremental = false) {
+  _lastSummaryNetRates = netRates;
   const el = document.getElementById('summary-body');
   const batRateMap = Object.fromEntries(powerBatteries.map(pb => [pb.matId, pb.rate]));
   const prodIds = new Set(production.map(p => p.id));
@@ -2964,13 +3006,17 @@ function renderSummaryTable(netRates, incremental = false) {
       ? `<i data-lucide="lock" class="status-icon" style="color:var(--locked);"></i>`
       : p.optimized ? `<i data-lucide="badge-check" class="status-icon" style="color:var(--positive);"></i>` : '';
     const iconOrPlaceholder = statusIcon || `<span class="status-icon status-icon-placeholder"></span>`;
-    const rateSpan = batRate > 0
-      ? `<span class="summary-rate-primary">${_fmtRate(p.rate || 0)}</span><span class="summary-rate-battery" style="color:var(--text3);margin-left:0.3em;">(-${_fmtRate(batRate)})</span>`
-      : `<span class="summary-rate-primary">${_fmtRate(net)}</span>`;
-    rows.push({ id: p.id, it, ihr, displayRate: batRate > 0 ? p.rate || 0 : net, batRate, perMinCell: `<span class="per-min-wrap">${iconOrPlaceholder}${rateSpan}</span>` });
+    // p.rate is what the plan delivers (batteries then burn part of it);
+    // what its own recipes eat on the way is added back to show the full make.
+    const internal = _summaryShowsMade ? summaryInternalUse(p.id, p.rate || 0) : 0;
+    const used = internal + batRate;
+    const made = used > 0 ? (p.rate || 0) + internal : net;
+    const title = summaryRateTitle(p.id, net);
+    const rateSpan = summaryRateHTML(made, used, title, _fmtRate);
+    rows.push({ id: p.id, it, ihr, displayRate: made, usedRate: used, title, perMinCell: `<span class="per-min-wrap">${iconOrPlaceholder}${rateSpan}</span>` });
   });
   batOnlyRows.forEach(({ it, net, ihr }) => {
-    rows.push({ id: it.id, it, ihr, displayRate: net, batRate: 0, perMinCell: `<span class="per-min-wrap"><span class="status-icon status-icon-placeholder"></span><span class="summary-rate-primary">${_fmtRate(net)}</span></span>` });
+    rows.push({ id: it.id, it, ihr, displayRate: net, usedRate: 0, perMinCell: `<span class="per-min-wrap"><span class="status-icon status-icon-placeholder"></span><span class="summary-rate-primary">${_fmtRate(net)}</span></span>` });
   });
   // The workspace stats bar shows these on every tab (usage_views.js).
   _lastSummaryTotals = { income: totalIhr, bill: billHr, net: netHr };
@@ -2987,7 +3033,7 @@ function renderSummaryTable(netRates, incremental = false) {
     { key: 'net', label: 'Net profit', valueCls: `sg-right ${netHr >= 0 ? 'td-pos' : 'td-neg'}`, valueHTML: `${netHr >= 0 ? '+' : ''}${fmt(netHr)}` },
   ];
 
-  const structure = rows.map(row => `${row.id}:${row.batRate > 0 ? 1 : 0}`).join('|');
+  const structure = rows.map(row => `${row.id}:${row.usedRate > 0 ? 1 : 0}`).join('|');
   if (incremental && el.dataset.summaryStructure === structure) {
     const rateCells = new Map([...el.querySelectorAll('[data-summary-rate]')]
       .map(cell => [cell.dataset.summaryRate, cell]));
@@ -2997,7 +3043,8 @@ function renderSummaryTable(netRates, incremental = false) {
       const rate = rateCells.get(row.id)?.querySelector('.summary-rate-primary');
       if (rate) rate.textContent = _fmtRate(row.displayRate);
       const battery = rateCells.get(row.id)?.querySelector('.summary-rate-battery');
-      if (battery) battery.textContent = `(-${_fmtRate(row.batRate)})`;
+      if (battery) battery.textContent = `(-${_fmtRate(row.usedRate)})`;
+      if (row.usedRate > 0) [rate, battery].forEach(n => n && (n.title = row.title));
       const bill = billCells.get(row.id);
       if (bill) {
         bill.textContent = fmt(row.ihr);
@@ -3017,13 +3064,21 @@ function renderSummaryTable(netRates, incremental = false) {
   }
   el.innerHTML = `<div class="sum-grid" style="grid-template-columns:${gridCols}">
     <div class="sg-cell sg-head">Product</div>
-    <div class="sg-cell sg-head">Per minute</div>
+    <div class="sg-cell sg-head sg-rate-head">Per minute</div>
     <div class="sg-cell sg-head sg-right">Price</div>
     <div class="sg-cell sg-head sg-right">Bill / hour</div>
     ${rows.map(({ id, it, ihr, perMinCell }) => buildSumProductRow(id, it.iconFile, it.name, perMinCell, priceOf(it.id), ihr, it.fillIcon)).join('')}
     ${buildSumTotalRows(totals)}
   </div>`;
   el.dataset.summaryStructure = structure;
+  // A click anywhere in the Per minute column flips its format. Its text can
+  // still be drag-selected (that ends without a flip), but a double click
+  // does not select a word.
+  const inRateCol = e => e.target.closest('.sg-rate-head, [data-summary-rate]');
+  el.onmousedown = e => { if (e.detail > 1 && inRateCol(e)) e.preventDefault(); };
+  el.onclick = e => {
+    if (inRateCol(e) && !String(window.getSelection?.() || '')) toggleSummaryRateView();
+  };
   if (typeof lucide !== 'undefined') lucide.createIcons({ el });
 }
 
@@ -3135,7 +3190,8 @@ function snapshotRowsFromCurrent() {
     const batRate = batRateMap[p.id] || 0;
     if (Math.abs(net) < 5e-4 && !(batRate > 0)) return;   // as in renderSummaryTable
     const it = itemById[p.id]; if (!it) return;
-    rows.push({ name: it.name, iconFile: it.iconFile, fillIcon: it.fillIcon, rate: net, grossRate: p.rate || 0, batRate, sell: priceOf(p.id), ihr: summaryRowValueHr(p.id, net, ledger), locked: !!p.locked });
+    const internal = summaryInternalUse(p.id, p.rate || 0);
+    rows.push({ name: it.name, iconFile: it.iconFile, fillIcon: it.fillIcon, rate: net, grossRate: p.rate || 0, batRate, internalRate: internal, sell: priceOf(p.id), ihr: summaryRowValueHr(p.id, net, ledger), locked: !!p.locked });
   });
   // Battery-only rows
   powerBatteries.forEach(pb => {
@@ -3260,9 +3316,10 @@ function renderSavedTab() {
       const lockMark = r.locked
         ? `<i data-lucide="lock" class="status-icon" style="color:var(--locked);"></i>`
         : `<span class="status-icon status-icon-placeholder"></span>`;
-      const rateSpan = r.batRate > 0
-        ? `<span>${_fmtN(r.grossRate)}</span><span style="color:var(--text3);margin-left:0.3em;">(-${_fmtN(r.batRate)})</span>`
-        : `<span>${_fmtN(r.rate)}</span>`;
+      // Snapshots from before internal use was shown carry only the battery burn.
+      const internal = _summaryShowsMade ? r.internalRate || 0 : 0;
+      const used = internal + (r.batRate || 0);
+      const rateSpan = summaryRateHTML(used > 0 ? (r.grossRate || 0) + internal : r.rate, used, '', _fmtN);
       return buildSumProductRow(`snapshot_${rowIndex}`, r.iconFile, r.name, `<span class="per-min-wrap">${lockMark}${rateSpan}</span>`, r.sell, r.ihr, r.fillIcon);
     }).join('');
     const totals = [
